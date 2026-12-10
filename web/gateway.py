@@ -102,7 +102,131 @@ def _staffing(project_id: str) -> list[dict[str, Any]]:
     return out
 
 
-def _expert_card(expert_id: str) -> dict[str, Any]:
+def _section(raw: str, title: str) -> str:
+    """取 markdown 二级标题下的正文，压成一段。"""
+    marker = f"## {title}"
+    if marker not in raw:
+        return ""
+    body = raw.split(marker, 1)[1].split("\n## ", 1)[0]
+    lines = [ln.strip() for ln in body.strip().splitlines() if ln.strip()]
+    return " ".join(lines)
+
+
+def _persona(expert_id: str) -> dict[str, Any]:
+    """人格卡：常驻标记 + 正文。之前接口从来没读过它。"""
+    path = REPO_ROOT / "06-experts" / expert_id / "persona.md"
+    if not path.exists():
+        return {}
+    raw = path.read_text(encoding="utf-8")
+    front: dict[str, Any] = {}
+    body = raw
+    if raw.startswith("---"):
+        parts = raw.split("---", 2)
+        if len(parts) >= 3:
+            front = yaml.safe_load(parts[1]) or {}
+            body = parts[2]
+    paragraphs = [p.strip() for p in body.strip().split("\n\n") if p.strip()]
+    return {
+        "always_on": bool(front.get("always_on")),
+        "body": "\n\n".join(paragraphs),
+    }
+
+
+def _registry_assets() -> list[dict[str, Any]]:
+    spec = _yaml(REPO_ROOT / "07-assets" / "registry" / "registry.yaml")
+    return [a for a in (spec.get("assets") or []) if a.get("id")]
+
+
+def _sop_steps(sop_path: str) -> list[dict[str, Any]]:
+    """解析 SOP 正文里的步骤表。只有带 | step | expert | 表的 SOP 才有这一步。"""
+    path = REPO_ROOT / sop_path / "SOP.md"
+    if not path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    header: list[str] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if not header:
+            header = [c.lower() for c in cells]
+            continue
+        if all(set(c) <= set("-: ") for c in cells if c):
+            continue
+        if "expert" not in header or "step" not in header:
+            continue
+        try:
+            step = int(cells[header.index("step")])
+        except (ValueError, IndexError):
+            continue
+        idx = header.index("expert")
+        expert = cells[idx].strip() if idx < len(cells) else ""
+        if expert:
+            rows.append({"step": step, "expert": expert})
+    return rows
+
+
+def _assets_for(expert_id: str) -> dict[str, list[dict[str, Any]]]:
+    """反查这个专家名下挂什么资产。
+
+    两种关系分开标：归属（registry 的 used_by 直接点他）和参与第 N 步（SOP 步骤表点他）。
+    只按 used_by 查，nav-audit 会从三个专家名下全部漏掉。
+    """
+    groups: dict[str, list[dict[str, Any]]] = {
+        "skill": [],
+        "memory": [],
+        "sop": [],
+        "tool": [],
+    }
+    for asset in _registry_assets():
+        kind = str(asset.get("kind", ""))
+        if kind not in groups:
+            continue
+        used_by = [str(x) for x in (asset.get("used_by") or [])]
+        item: dict[str, Any] = {
+            "id": str(asset["id"]),
+            "version": str(asset.get("version", "")),
+            "scope": [str(x) for x in (asset.get("scope") or [])],
+            "tags": [str(x) for x in (asset.get("tags") or [])],
+            "via": "owner" if expert_id in used_by else "",
+            "shared": len(used_by),
+            "step": None,
+        }
+        if kind == "sop" and not item["via"]:
+            for row in _sop_steps(str(asset.get("path", ""))):
+                if row["expert"] == expert_id:
+                    item["via"] = "step"
+                    item["step"] = row["step"]
+                    break
+        if item["via"]:
+            groups[kind].append(item)
+    for items in groups.values():
+        items.sort(key=lambda x: (x["step"] or 0, x["id"]))
+    return groups
+
+
+def _minister_departments(project_id: str) -> dict[str, list[str]]:
+    """一个人可能兼管多个部门，前端要标出来，否则部长行会无故出现两次。"""
+    out: dict[str, list[str]] = {}
+    for dept in _staffing(project_id):
+        if dept.get("minister"):
+            out.setdefault(dept["minister"], []).append(dept["dept"])
+    return out
+
+
+def _flow_done(project_id: str) -> dict[str, int]:
+    """按专家统计他完成的流程步数。部长的「裁决」取这个口径。
+
+    operator 记的是人工操作者（Owner），不是部长本人，拿它当部长指标会造假。
+    """
+    try:
+        return flows.done_by_expert(project_id)
+    except Exception:  # noqa: BLE001  流程库不可用不该拖垮在岗页
+        return {}
+
+
+def _expert_card(expert_id: str, full: bool = True) -> dict[str, Any]:
     path = REPO_ROOT / "06-experts" / expert_id / "expert.md"
     raw = path.read_text(encoding="utf-8") if path.exists() else ""
     front: dict[str, Any] = {}
@@ -110,16 +234,18 @@ def _expert_card(expert_id: str) -> dict[str, Any]:
         parts = raw.split("---", 2)
         if len(parts) >= 3:
             front = yaml.safe_load(parts[1]) or {}
-    duty = ""
-    if "## 职责" in raw:
-        lines = raw.split("## 职责", 1)[1].strip().splitlines()
-        duty = lines[0] if lines else ""
-    return {
+    card: dict[str, Any] = {
         "id": expert_id,
         "name": front.get("name", expert_id),
         "expertise": list(front.get("expertise") or []),
-        "dutyText": duty,
+        "dutyText": _section(raw, "职责"),
+        "boundary": _section(raw, "边界"),
     }
+    if full:
+        persona = _persona(expert_id)
+        if persona:
+            card["persona"] = persona
+    return card
 
 
 def _db_rows(path: Path, sql: str) -> list[dict[str, Any]]:
@@ -318,6 +444,8 @@ def project_staff(project_id: str) -> list[dict[str, Any]]:
     if not any(p["id"] == project_id for p in _projects()):
         raise HTTPException(404, detail={"code": "PROJECT_NOT_FOUND"})
     stats = _metrics()
+    flow_done = _flow_done(project_id)
+    minister_of = _minister_departments(project_id)
     out: list[dict[str, Any]] = []
     for dept in _staffing(project_id):
         def build(expert_id: str, role: str) -> dict[str, Any]:
@@ -325,7 +453,7 @@ def project_staff(project_id: str) -> list[dict[str, Any]]:
             task = raw.get("busy_task")
             run = raw.get("busy_run")
             status = "busy" if (task or run) else ("off" if dept["status"] != "active" else "idle")
-            return {
+            card: dict[str, Any] = {
                 **_expert_card(expert_id),
                 "dept": dept["dept"],
                 "role": role,
@@ -333,7 +461,15 @@ def project_staff(project_id: str) -> list[dict[str, Any]]:
                 "status": status,
                 "current": task or ({"id": run, "title": "模型调研"} if run else None),
                 "kpi": _kpi(expert_id, stats),
+                "assets": _assets_for(expert_id),
+                "flow": {"done": int(flow_done.get(expert_id, 0))},
             }
+            if role == "minister":
+                card["managed"] = len(dept["experts"])
+                card["also_dept"] = [
+                    d for d in minister_of.get(expert_id, []) if d != dept["dept"]
+                ]
+            return card
 
         out.append(
             {
@@ -446,7 +582,7 @@ def catalog() -> dict[str, Any]:
     """接入项目可用的人员、通道、部门清单。只读。"""
     experts = []
     for card in sorted((REPO_ROOT / "06-experts").glob("*/expert.md")):
-        experts.append(_expert_card(card.parent.name))
+        experts.append(_expert_card(card.parent.name, full=False))
     interfaces = _yaml(REPO_ROOT / "interfaces.yaml")
     return {
         "experts": experts,

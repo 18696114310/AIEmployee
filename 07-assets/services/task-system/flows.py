@@ -79,6 +79,54 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS flow_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                step INT,
+                action TEXT NOT NULL,
+                operator TEXT NOT NULL,
+                at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_flow_events_run ON flow_events(run_id)"
+        )
+        _backfill_dispatch(conn)
+
+
+def _emit(
+    conn: sqlite3.Connection,
+    run_id: str,
+    step: int | None,
+    action: str,
+    operator: str,
+    at: str = "",
+) -> None:
+    """记一次人工操作。调度/裁决的统计全靠这张表，原来只写审计不落库。"""
+    conn.execute(
+        "INSERT INTO flow_events (run_id, step, action, operator, at) VALUES (?, ?, ?, ?, ?)",
+        (run_id, step, action, operator, at or _now()),
+    )
+
+
+def _backfill_dispatch(conn: sqlite3.Connection) -> None:
+    """老库没有事件表：把已有派单记录补成 dispatch 事件，不让部长指标从零开始。
+
+    flow_steps.operator 只在 record_dispatch 里写，语义就是派单人，所以这条回填是准的。
+    advance/close 过去没有落库，无法回填，只能从此刻开始记。
+    """
+    exists = conn.execute("SELECT COUNT(*) FROM flow_events").fetchone()
+    if int(exists[0] or 0) > 0:
+        return
+    conn.execute(
+        """INSERT INTO flow_events (run_id, step, action, operator, at)
+           SELECT run_id, step, 'dispatch', operator, dispatched_at
+             FROM flow_steps
+            WHERE operator IS NOT NULL AND operator <> '' AND dispatched_at IS NOT NULL"""
+    )
 
 
 def _yaml(path: Path) -> dict[str, Any]:
@@ -210,6 +258,7 @@ def create_flow(
                     "ready" if s["step"] == sop["steps"][0]["step"] else "waiting",
                 ),
             )
+        _emit(conn, run_id, sop["steps"][0]["step"], "create", operator, now)
         conn.commit()
     return get_flow(run_id) or {"status": "FAIL", "code": "NOT_FOUND"}
 
@@ -308,6 +357,7 @@ def record_dispatch(
                 step,
             ),
         )
+        _emit(conn, run_id, step, "dispatch", operator)
         conn.commit()
     return True
 
@@ -339,6 +389,7 @@ def advance(run_id: str, step: int, operator: str) -> dict[str, Any]:
             conn.execute(
                 "UPDATE flow_runs SET status='done', updated_at=? WHERE run_id=?", (now, run_id)
             )
+            _emit(conn, run_id, step, "advance", operator, now)
             conn.commit()
             return {"status": "done", "run_id": run_id}
         conn.execute(
@@ -349,6 +400,7 @@ def advance(run_id: str, step: int, operator: str) -> dict[str, Any]:
             "UPDATE flow_runs SET current_step=?, updated_at=? WHERE run_id=?",
             (nxt[0], now, run_id),
         )
+        _emit(conn, run_id, step, "advance", operator, now)
         conn.commit()
     return {"status": "advanced", "run_id": run_id, "current_step": nxt[0]}
 
@@ -368,6 +420,7 @@ def close_flow(run_id: str, operator: str) -> dict[str, Any]:
         conn.execute(
             "UPDATE flow_runs SET status='done', updated_at=? WHERE run_id=?", (_now(), run_id)
         )
+        _emit(conn, run_id, None, "close", operator)
         conn.commit()
     write_guarded(
         {
@@ -378,6 +431,43 @@ def close_flow(run_id: str, operator: str) -> dict[str, Any]:
         }
     )
     return {"status": "done", "run_id": run_id}
+
+
+def done_by_expert(project: str) -> dict[str, int]:
+    """按专家统计本项目已完成的流程步数。部长的「裁决」用这个口径，不是人工操作数。"""
+    init_db()
+    with sqlite3.connect(db_path()) as conn:
+        rows = conn.execute(
+            """SELECT s.expert, COUNT(*)
+                 FROM flow_steps s
+                 JOIN flow_runs r ON r.run_id = s.run_id
+                WHERE r.project = ? AND s.status = 'done'
+                GROUP BY s.expert""",
+            (project,),
+        ).fetchall()
+    return {str(key): int(value) for key, value in rows if key}
+
+
+def operator_stats(project: str) -> dict[str, dict[str, int]]:
+    """按操作人聚合流程动作：dispatch 记调度，advance/close 记裁决。"""
+    init_db()
+    with sqlite3.connect(db_path()) as conn:
+        rows = conn.execute(
+            """SELECT e.operator, e.action, COUNT(*)
+                 FROM flow_events e
+                 JOIN flow_runs r ON r.run_id = e.run_id
+                WHERE r.project = ?
+                GROUP BY e.operator, e.action""",
+            (project,),
+        ).fetchall()
+    out: dict[str, dict[str, int]] = {}
+    for operator, action, count in rows:
+        slot = out.setdefault(operator, {"dispatched": 0, "judged": 0})
+        if action == "dispatch":
+            slot["dispatched"] += int(count)
+        elif action in ("advance", "close"):
+            slot["judged"] += int(count)
+    return out
 
 
 def flow_events(run_id: str) -> list[dict[str, Any]]:

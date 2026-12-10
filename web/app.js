@@ -18,6 +18,7 @@ let flowFilter = 'all';
 let staffFilter = { q: '', role: 'all', status: 'all' };
 let assetKind = 'expert';
 let collapsedDepts = new Set();
+let pendingExpert = null;
 
 const DEPT_NAME = { gm: '总经办', general: '综合部', market: '市场部', product: '产品部', rd: '研发部' };
 const KIND_NAME = { expert: '专家', skill: '技能', memory: '记忆', sop: 'SOP', tool: 'tool' };
@@ -89,6 +90,7 @@ function renderNav() {
   box.innerHTML = navHtml(currentProject ? currentProject.summary.busy : 0, window.__taskPending || 0);
   box.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => {
     currentTab = b.dataset.nav;
+    try { history.replaceState(null, '', `#${currentTab}`); } catch (e) {}
     renderNav();
     renderProject();
   }));
@@ -474,74 +476,229 @@ function simHtml(sim) {
 }
 
 /* ---------- 在岗专家 ---------- */
-function memberCard(b) {
-  const duty = b.duty || { label: b.role === 'minister' ? '部长' : '专家', limit: '' };
-  const now = b.current ? `<div class="now">正在处理：${esc(b.current.title)} · ${esc(b.current.id)}</div>` : '';
-  const skills = (b.expertise || []).map((s) => `<span class="skill">${esc(s)}</span>`).join('');
-  return `<div class="member">
-    <div class="member-line">
-      <span class="dot ${b.status}"></span>
-      <span class="member-name">${esc(b.name)}</span>
-      <span class="tag role-${b.role}">${esc(duty.label)}</span>
-      <span class="tag ${b.status}">${STATUS_TEXT[b.status] || b.status}</span>
-      <span class="member-id">${esc(b.id)}</span>
-      <span class="member-mini">
-        <span>交付 <b>${b.kpi.delivered}</b></span>
-        <span>调用 <b>${b.kpi.calls}</b></span>
-        <span>token <b>${fmtNum(b.kpi.tokens)}</b></span>
-      </span>
+const ASSET_KINDS = [['persona', '人格'], ['skill', '技能'], ['memory', '记忆'], ['sop', 'SOP'], ['tool', 'tool']];
+
+function assetCounts(b) {
+  const a = b.assets || {};
+  const n = {
+    persona: b.persona ? 1 : 0,
+    skill: (a.skill || []).length,
+    memory: (a.memory || []).length,
+    sop: (a.sop || []).length,
+    tool: (a.tool || []).length,
+  };
+  n.total = n.persona + n.skill + n.memory + n.sop + n.tool;
+  return n;
+}
+
+function assetLine(n) {
+  return ASSET_KINDS.filter(([k]) => n[k] > 0).map(([k, label]) => `${label}${n[k]}`).join(' ');
+}
+
+function dutyLabel(b) {
+  return (b.duty && b.duty.label) || (b.role === 'minister' ? '部长' : '专家');
+}
+
+function ministerRow(b) {
+  const n = assetCounts(b);
+  const flowDone = (b.flow && b.flow.done) || 0;
+  const also = (b.also_dept || []).map((d) => DEPT_NAME[d] || d).join('、');
+  return `<button class="minist" data-expert="${esc(b.id)}" data-dept="${esc(b.dept)}">
+    <div class="minist-who">
+      <div class="minist-name"><span class="tag role-minister">部长</span><b>${esc(b.name)}</b></div>
+      <p class="minist-sub">${esc(DEPT_NAME[b.dept] || b.dept)}负责人 · 不接具体调研${also ? ` · 兼管 ${esc(also)}` : ''}</p>
     </div>
-    <p class="member-work"><b>工作内容：</b>${esc(b.dutyText || '暂无工作内容描述')}</p>
-    ${skills ? `<div class="skills">${skills}</div>` : ''}
+    <div class="minist-duty">
+      <p><b class="dl">职责</b>${esc(b.dutyText || '暂无工作内容描述')}</p>
+      ${b.boundary ? `<p class="lim"><b class="dl">边界</b>${esc(b.boundary)}</p>` : ''}
+    </div>
+    <div class="minist-kpi">
+      <span><i>裁决</i><b>${flowDone}</b></span>
+      <span><i>分管</i><b>${b.managed || 0}</b></span>
+      <span><i>token</i><b>${fmtNum(b.kpi.tokens)}</b></span>
+      <span><i>资产</i><b>${n.total}</b></span>
+    </div>
+  </button>`;
+}
+
+function expertCard(b) {
+  const n = assetCounts(b);
+  const tags = (b.expertise || []).slice(0, 2);
+  const rest = (b.expertise || []).length - tags.length;
+  const now = b.current ? `<div class="mc-now">正在处理 ${esc(b.current.title)}</div>` : '';
+  return `<button class="mcard" data-expert="${esc(b.id)}" data-dept="${esc(b.dept)}">
+    <div class="mc-top"><b>${esc(b.name)}</b><span class="tag ${b.status}">${STATUS_TEXT[b.status] || b.status}</span></div>
+    <p class="mc-role">${esc(dutyLabel(b))} · ${esc(DEPT_NAME[b.dept] || b.dept)}</p>
+    <div class="mc-tags">${tags.map((s) => `<span class="skill">${esc(s)}</span>`).join('')}${rest > 0 ? `<span class="mc-more">+${rest}</span>` : ''}</div>
+    <div class="mc-kpi">
+      <span><i>交付</i><b>${b.kpi.delivered}</b></span>
+      <span><i>调用</i><b>${b.kpi.calls}</b></span>
+      <span><i>token</i><b>${fmtNum(b.kpi.tokens)}</b></span>
+    </div>
     ${now}
-    ${kpiGrid(b.kpi)}
-  </div>`;
+    <div class="mc-assets">${assetLine(n) || '未挂资产'}</div>
+  </button>`;
+}
+
+function assetItem(x, extra) {
+  const via = x.via === 'owner' ? '归属' : `参与第 ${x.step} 步`;
+  const shared = (x.shared || 0) > 1 ? ` · ${x.shared} 人共用` : '';
+  return `<li class="dr-item"><span class="dr-id">${esc(x.id)}</span><span class="dr-via">${esc(via + shared)}${extra ? esc(extra) : ''}</span></li>`;
+}
+
+function drSection(title, count, body) {
+  if (!body) return '';
+  return `<section class="dr-sec"><h4>${esc(title)}<span class="dr-n">${count}</span></h4>${body}</section>`;
+}
+
+function staffDetailHtml(b) {
+  const a = b.assets || {};
+  const k = b.kpi;
+  const kpi = [
+    ['交付', k.delivered], ['调用', k.calls],
+    b.role === 'minister' ? ['分管', b.managed || 0] : ['今日', k.today_calls],
+    ['token', fmtNum(k.tokens)],
+    ['置信度', k.confidence == null ? '未采集' : k.confidence.toFixed(2)],
+  ].map(([label, value]) => `<div><i>${esc(label)}</i><b>${esc(value)}</b></div>`).join('');
+
+  const persona = b.persona
+    ? `<p class="dr-text">${esc(b.persona.body)}</p>`
+    : '<p class="dr-text muted">未配置 persona.md</p>';
+  const personaTitle = b.persona && b.persona.always_on ? '人格 · 常驻' : '人格';
+
+  const skills = `<div class="dr-tags">${(b.expertise || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('') || '<span class="muted">无能力标签</span>'}</div>`
+    + ((a.skill || []).length ? `<ul class="dr-list">${(a.skill || []).map((x) => assetItem(x)).join('')}</ul>` : '');
+
+  const mem = (a.memory || []).map((x) => {
+    const scope = (x.scope || []).length ? `项目级 ${(x.scope || []).join(' / ')}` : '专家私有';
+    return `<li class="dr-item"><span class="dr-id">${esc(x.id)}</span><span class="dr-via">${esc(scope)} · ${x.shared || 1} 人共用</span></li>`;
+  }).join('');
+
+  return `<div class="dr-top">
+      <p class="dr-meta">${esc(b.id)} · ${esc(dutyLabel(b))} · ${esc(DEPT_NAME[b.dept] || b.dept)}</p>
+      <span class="tag ${b.status}">${STATUS_TEXT[b.status] || b.status}</span>
+    </div>
+    <div class="dr-kpi">${kpi}</div>
+    ${drSection('工作内容', '', `<p class="dr-text">${esc(b.dutyText || '未填写')}</p>`)}
+    ${drSection(personaTitle, b.persona ? 1 : 0, persona)}
+    ${drSection('技能', (b.expertise || []).length + (a.skill || []).length, skills)}
+    ${drSection('SOP', (a.sop || []).length, (a.sop || []).length ? `<ul class="dr-list">${(a.sop || []).map((x) => assetItem(x)).join('')}</ul>` : '')}
+    ${drSection('记忆', (a.memory || []).length, mem ? `<ul class="dr-list">${mem}</ul>` : '')}
+    ${drSection('tool', (a.tool || []).length, (a.tool || []).length ? `<ul class="dr-list">${(a.tool || []).map((x) => assetItem(x)).join('')}</ul>` : '')}
+    ${b.boundary ? `<section class="dr-sec dr-boundary"><h4>边界</h4><p class="dr-text">${esc(b.boundary)}</p></section>` : ''}`;
+}
+
+function showStaffDrawer(b) {
+  $('drawer-title').textContent = b.name;
+  $('drawer-body').innerHTML = staffDetailHtml(b);
+  $('drawer').hidden = false;
+  document.body.classList.add('drawer-open');
+  $('drawer-body').scrollTop = 0;
+}
+
+function hideStaffDrawer() {
+  $('drawer').hidden = true;
+  document.body.classList.remove('drawer-open');
 }
 
 async function renderStaff() {
   const data = await api(`/api/projects/${encodeURIComponent(projectId)}/staff`);
-  const draw = () => {
-    const { q, role, status } = staffFilter;
-    const match = (b) => {
-      if (!b) return false;
-      if (role !== 'all' && b.role !== role) return false;
-      if (status !== 'all' && b.status !== status) return false;
-      if (q && `${b.name} ${b.id} ${(b.expertise || []).join(' ')} ${b.dutyText || ''}`.toLowerCase().indexOf(q.toLowerCase()) < 0) return false;
-      return true;
-    };
-    const html = `<div class="staff-tools">
-      <input id="sf-q" placeholder="搜索姓名 / id / 技能 / 内容" value="${esc(q)}">
-      <select id="sf-role"><option value="all">全部角色</option><option value="minister" ${role === 'minister' ? 'selected' : ''}>部长</option><option value="expert" ${role === 'expert' ? 'selected' : ''}>专家</option></select>
-      <select id="sf-status"><option value="all">全部状态</option><option value="busy" ${status === 'busy' ? 'selected' : ''}>任务中</option><option value="idle" ${status === 'idle' ? 'selected' : ''}>空闲</option><option value="off" ${status === 'off' ? 'selected' : ''}>休息</option></select>
+  const flat = [];
+  data.forEach((d) => {
+    if (d.minister) flat.push(d.minister);
+    d.experts.forEach((e) => flat.push(e));
+  });
+
+  $('tab-body').innerHTML = `<div class="staff-tools">
+      <input id="sf-q" placeholder="搜索姓名 / id / 能力 / 资产" value="${esc(staffFilter.q)}">
+      <select id="sf-role"><option value="all">全部角色</option><option value="minister" ${staffFilter.role === 'minister' ? 'selected' : ''}>部长</option><option value="expert" ${staffFilter.role === 'expert' ? 'selected' : ''}>专家</option></select>
+      <select id="sf-status"><option value="all">全部状态</option><option value="busy" ${staffFilter.status === 'busy' ? 'selected' : ''}>任务中</option><option value="idle" ${staffFilter.status === 'idle' ? 'selected' : ''}>空闲</option><option value="off" ${staffFilter.status === 'off' ? 'selected' : ''}>休息</option></select>
+      <span class="st-count" id="sf-count"></span>
     </div>
-    ${data.map((d) => {
-      const minister = match(d.minister) ? memberCard(d.minister) : '';
-      const experts = d.experts.filter(match).map(memberCard).join('');
-      if (!minister && !experts) return '';
+    <div id="staff-list"></div>`;
+
+  const match = (b) => {
+    if (!b) return false;
+    const { q, role, status } = staffFilter;
+    if (role !== 'all' && b.role !== role) return false;
+    if (status !== 'all' && b.status !== status) return false;
+    if (q) {
+      const hay = `${b.name} ${b.id} ${(b.expertise || []).join(' ')} ${b.dutyText || ''} ${b.boundary || ''}`.toLowerCase();
+      if (hay.indexOf(q.toLowerCase()) < 0) return false;
+    }
+    return true;
+  };
+
+  const draw = () => {
+    const shown = flat.filter(match);
+    $('sf-count').textContent = `显示 ${shown.length} / 共 ${flat.length}`;
+
+    if (!shown.length) {
+      const active = [
+        staffFilter.q ? `关键词「${esc(staffFilter.q)}」` : '',
+        staffFilter.role !== 'all' ? `角色「${staffFilter.role === 'minister' ? '部长' : '专家'}」` : '',
+        staffFilter.status !== 'all' ? `状态「${esc(STATUS_TEXT[staffFilter.status] || staffFilter.status)}」` : '',
+      ].filter(Boolean).join(' + ');
+      $('staff-list').innerHTML = `<div class="empty-state"><p>没有符合条件的人</p><span>当前筛选：${active || '无'}</span><button id="sf-clear" class="btn">清除筛选</button></div>`;
+      $('sf-clear').addEventListener('click', () => {
+        staffFilter = { q: '', role: 'all', status: 'all' };
+        $('sf-q').value = '';
+        $('sf-role').value = 'all';
+        $('sf-status').value = 'all';
+        draw();
+      });
+      return;
+    }
+
+    $('staff-list').innerHTML = data.map((d) => {
+      const minister = d.minister && match(d.minister) ? ministerRow(d.minister) : '';
+      const experts = d.experts.filter(match);
+      if (!minister && !experts.length) return '';
       const collapsed = collapsedDepts.has(d.dept);
-      return `<div class="card dept-card">
-        <div class="dept-head ${collapsed ? 'collapsed' : ''}" data-dept="${esc(d.dept)}">
-          <h3>${esc(DEPT_NAME[d.dept] || d.dept)}</h3>
-          <span class="badge">部长 ${d.minister ? 1 : 0} · 专家 ${d.experts.length}</span>
-          <span class="chev">▾</span>
-        </div>
-        <div class="dept-body" ${collapsed ? 'hidden' : ''}>
-          ${minister ? `<div class="group-label">部长 · 管人</div>${minister}` : ''}
-          ${experts ? `<div class="group-label">专家 · 做事</div>${experts}` : ''}
-        </div>
-      </div>`;
-    }).join('')}`;
-    $('tab-body').innerHTML = html;
-    $('sf-q').addEventListener('input', (e) => { staffFilter.q = e.target.value; draw(); });
-    $('sf-role').addEventListener('change', (e) => { staffFilter.role = e.target.value; draw(); });
-    $('sf-status').addEventListener('change', (e) => { staffFilter.status = e.target.value; draw(); });
-    $('tab-body').querySelectorAll('[data-dept]').forEach((el) => el.addEventListener('click', () => {
-      const d = el.dataset.dept;
+      const assets = (d.minister ? assetCounts(d.minister).total : 0)
+        + d.experts.reduce((sum, e) => sum + assetCounts(e).total, 0);
+      return `<div class="dept-block">
+          <div class="dept-head ${collapsed ? 'collapsed' : ''}" data-dept-toggle="${esc(d.dept)}">
+            <h3>${esc(DEPT_NAME[d.dept] || d.dept)}</h3>
+            <span class="dept-meta">${d.minister ? '1 位部长 · ' : '未设部长 · '}${d.experts.length} 位专家 · 资产 ${assets} 项</span>
+            <span class="chev">▾</span>
+          </div>
+          <div class="dept-body" ${collapsed ? 'hidden' : ''}>
+            ${minister}
+            ${experts.length ? `<div class="mcards">${experts.map(expertCard).join('')}</div>` : ''}
+          </div>
+        </div>`;
+    }).join('');
+
+    $('staff-list').querySelectorAll('[data-dept-toggle]').forEach((el) => el.addEventListener('click', () => {
+      const d = el.dataset.deptToggle;
       if (collapsedDepts.has(d)) collapsedDepts.delete(d); else collapsedDepts.add(d);
       draw();
     }));
+
+    $('staff-list').querySelectorAll('[data-expert]').forEach((el) => el.addEventListener('click', () => {
+      const b = flat.find((x) => x.id === el.dataset.expert && x.dept === el.dataset.dept);
+      if (b) showStaffDrawer(b);
+    }));
   };
+
+  $('sf-q').addEventListener('input', (e) => {
+    staffFilter.q = e.target.value;
+    window.clearTimeout(renderStaff._t);
+    renderStaff._t = window.setTimeout(draw, 280);
+  });
+  $('sf-role').addEventListener('change', (e) => { staffFilter.role = e.target.value; draw(); });
+  $('sf-status').addEventListener('change', (e) => { staffFilter.status = e.target.value; draw(); });
+  if (!renderStaff._drawerBound) {
+    $('drawer').querySelectorAll('[data-close-drawer]').forEach((el) => el.addEventListener('click', hideStaffDrawer));
+    renderStaff._drawerBound = true;
+  }
   draw();
+  if (pendingExpert) {
+    const target = flat.find((x) => x.id === pendingExpert);
+    if (target) showStaffDrawer(target);
+    pendingExpert = null;
+  }
 }
 
 /* ---------- 流程台 ---------- */
@@ -864,6 +1021,10 @@ async function init() {
   projectsCache = await api('/api/projects');
   if (!projectsCache.length) { $('main').innerHTML = '<p class="empty-line">还没有项目卡。点左侧「接入项目」新增。</p>'; return; }
   projectId = projectsCache[0].id;
+  const rawHash = (location.hash || '').replace('#', '');
+  const [hashTab, hashExpert] = rawHash.split('/');
+  if (['overview', 'staff', 'flows', 'assets', 'gates', 'investigations', 'tasks', 'audit'].includes(hashTab)) currentTab = hashTab;
+  pendingExpert = hashExpert || null;
   renderSwitcher();
   renderProjectMenu();
   $('project-switch').addEventListener('click', () => { const m = $('project-list'); m.hidden = !m.hidden; });
@@ -873,6 +1034,11 @@ async function init() {
   });
   $('new-project').addEventListener('click', openNewProjectForm);
   $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) hideModal(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if ($('drawer') && !$('drawer').hidden) { hideStaffDrawer(); return; }
+    hideModal();
+  });
   await renderProject();
 }
 
