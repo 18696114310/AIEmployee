@@ -1,0 +1,48 @@
+version: 1
+# 触发规则。enabled 是总开关，默认关；单条规则还要各自 enabled 才生效。
+# 条件只支持结构化三段式 {field, op, value}，op 限 eq/neq/gt/gte/lt/lte/in/contains，
+# 故意不做表达式语言：好校验，也没有注入面。无条件 = 恒成立。
+# action：notify 只记录并标红 / confirm 生成待确认项等人点头 / dispatch 直接派单。
+triggers:
+  enabled: false
+
+  rules:
+    - id: weekday-close-review
+      desc: 工作日收盘后给投资系统做一次复盘
+      enabled: false
+      kind: schedule
+      cron: "30 15 * * 1-5"
+      action: confirm
+      expert: redteam
+      project: investment-system
+      question: "收盘复盘：核对今日盘中结论与净值偏差"
+      conditions:
+        - { field: project, op: eq, value: investment-system }
+
+    - id: daily-token-guard
+      desc: 每日 token 用量过半时提醒，避免跑到上限才被拦
+      enabled: false
+      kind: event
+      event: gate_soft
+      action: notify
+      conditions:
+        - { field: scope, op: eq, value: day }
+        - { field: ratio, op: gte, value: 0.5 }
+
+    - id: low-confidence-escalate
+      desc: 流程步骤结论置信度低于 0.6 时，提醒人来复核
+      enabled: false
+      kind: event
+      event: flow_step_done
+      action: notify
+      conditions:
+        - { field: finding.confidence, op: lt, value: 0.6 }
+
+    - id: breaker-escalate
+      desc: 专家被熔断时立刻提醒，避免任务静默卡住
+      enabled: false
+      kind: event
+      event: gate_breaker
+      action: notify
+      conditions:
+        - { field: verdict, op: eq, value: breaker }

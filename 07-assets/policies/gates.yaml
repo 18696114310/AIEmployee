@@ -1,0 +1,110 @@
+# 闸门规则。判定住本文件，数值住 limits.yaml，改完即时生效（按 mtime 缓存）。
+# metric 与 op 是有限枚举，不能写表达式；要加新指标得改 gate.py 的取数函数。
+# 命中按文件顺序，hard/breaker 第一条命中即返回；soft 只记预警，继续往下判。
+# threshold 是字面量；threshold_ref 指向 limits.yaml 的字段名，那里为 0 表示不限。
+
+version: 2
+enabled: true
+windows:
+  1m: 60
+  1h: 3600
+  1d: 86400
+  30d: 2592000
+rules:
+- id: breaker_cooldown
+  code: GATE_BREAKER
+  desc: 熔断冷却期内一律不放行
+  metric: breaker_remaining
+  op: gt
+  threshold: 0
+  verdict: breaker
+  retry: remaining
+  enabled: true
+- id: consecutive_errors
+  code: GATE_BREAKER
+  desc: 连续失败到顶触发熔断
+  metric: consecutive_errors
+  op: gte
+  threshold_ref: max_consecutive_errors
+  verdict: breaker
+  retry: cooldown
+  rearm: true
+  enabled: true
+- id: min_interval
+  code: GATE_MIN_INTERVAL
+  desc: 同一专家两次派单太近
+  metric: elapsed_since_last
+  op: lt
+  threshold_ref: min_interval_s
+  verdict: hard
+  retry: gap
+  enabled: true
+- id: call_rate_minute
+  code: GATE_CALL_RATE
+  desc: 每分钟调用次数到顶
+  metric: calls
+  window: 1m
+  op: gte
+  threshold_ref: max_calls_per_minute
+  verdict: hard
+  retry: window
+  enabled: true
+- id: call_rate_hour
+  code: GATE_CALL_RATE
+  desc: 每小时调用次数到顶
+  metric: calls
+  window: 1h
+  op: gte
+  threshold_ref: max_calls_per_hour
+  verdict: hard
+  retry: window
+  enabled: true
+- id: token_hour
+  code: GATE_TOKEN_BUDGET
+  desc: 每小时 token 到硬上限
+  metric: tokens
+  window: 1h
+  op: gte
+  threshold_ref: max_tokens_per_hour
+  verdict: hard
+  retry: window
+  enabled: true
+- id: token_day
+  code: GATE_TOKEN_BUDGET
+  desc: 每日 token 到硬上限
+  metric: tokens
+  window: 1d
+  op: gte
+  threshold_ref: max_tokens_per_day
+  verdict: hard
+  retry: window
+  enabled: true
+- id: token_month
+  code: GATE_TOKEN_BUDGET
+  desc: 每月 token 到硬上限
+  metric: tokens
+  window: 30d
+  op: gte
+  threshold_ref: max_tokens_per_month
+  verdict: hard
+  retry: window
+  enabled: true
+- id: token_soft
+  code: GATE_SOFT_TOKEN
+  desc: token 用到硬上限的 soft_ratio，只预警不拦
+  metric: budget_ratio
+  op: gte
+  threshold_ref: soft_ratio
+  verdict: soft
+  retry: none
+  enabled: true
+- id: repeat_fingerprint
+  code: GATE_REPEAT
+  desc: 同专家同问题同快照重复派单过多
+  metric: fingerprint_hits
+  window: 1h
+  op: gte
+  threshold_ref: max_repeat_fingerprint
+  verdict: hard
+  retry: window
+  enabled: true

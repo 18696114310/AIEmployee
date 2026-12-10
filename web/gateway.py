@@ -21,7 +21,8 @@ WEB_DIR = Path(__file__).resolve().parent
 REPO_ROOT = WEB_DIR.parent
 TASK_SYSTEM_DIR = REPO_ROOT / "07-assets" / "services" / "task-system"
 GOVERNANCE_DIR = REPO_ROOT / "07-assets" / "services" / "governance"
-for extra in (TASK_SYSTEM_DIR, GOVERNANCE_DIR):
+EXPERT_SERVICE_DIR = REPO_ROOT / "07-assets" / "services" / "expert-service"
+for extra in (TASK_SYSTEM_DIR, GOVERNANCE_DIR, EXPERT_SERVICE_DIR):
     if str(extra) not in sys.path:
         sys.path.append(str(extra))
 
@@ -35,6 +36,9 @@ def _load(name: str, path: Path):
 
 task_queue = _load("web_task_queue", TASK_SYSTEM_DIR / "queue.py")
 flows = _load("web_flows", TASK_SYSTEM_DIR / "flows.py")
+triggers = _load("web_triggers", TASK_SYSTEM_DIR / "triggers.py")
+import gate  # noqa: E402  闸门与账本用真模块，和专家服务共享同一份数据
+import ledger  # noqa: E402
 
 TOOLS_DIR = REPO_ROOT / "07-assets" / "tools"
 BOOTSTRAP_DIR = TOOLS_DIR / "project-bootstrap"
@@ -568,6 +572,9 @@ async def dispatch_step(run_id: str, body: dict[str, Any]) -> Any:
     if code:
         raise HTTPException(409 if code == "ALREADY_DISPATCHED" else 400, detail={"code": code})
     status, finding = await _call_expert(payload)
+    if status == 429:
+        # 闸门拦下的原样透出：人要知道是哪条阈值、多久能再试。
+        raise HTTPException(429, detail=finding.get("detail") or {"code": "GATE_BLOCKED"})
     if status != 200 or finding.get("status") != "ok":
         raise HTTPException(502, detail={"code": "DISPATCH_FAILED", "detail": finding})
     ok = flows.record_dispatch(run_id, step, payload["expert"], finding, operator)
@@ -595,6 +602,148 @@ def close_flow(run_id: str, body: dict[str, Any]) -> dict[str, Any]:
     if result.get("status") == "FAIL":
         raise HTTPException(400, detail=result)
     return result
+
+
+# ---------- 闸门与触发 ----------
+
+
+def _staff_ids(project_id: str) -> list[str]:
+    ids: list[str] = []
+    for dept in _staffing(project_id):
+        if dept["minister"]:
+            ids.append(dept["minister"])
+        ids.extend(dept["experts"])
+    return sorted(set(ids))
+
+
+@app.get("/api/projects/{project_id}/gates")
+def project_gates(project_id: str) -> dict[str, Any]:
+    """闸门面板：在岗专家的用量与阈值、当前状态、最近被拦流水。只读。"""
+    if not any(p["id"] == project_id for p in _projects()):
+        raise HTTPException(404, detail={"code": "PROJECT_NOT_FOUND"})
+    experts: list[dict[str, Any]] = []
+    for expert_id in _staff_ids(project_id):
+        snap = gate.snapshot(expert_id, project=project_id, requester=REQUESTER)
+        snap["name"] = _expert_card(expert_id)["name"]
+        experts.append(snap)
+    events = ledger.list_gate_events(limit=40, project=project_id)
+    return {
+        "experts": experts,
+        "events": events,
+        "counts": {
+            "breaker": sum(1 for e in experts if e["state"] == "breaker"),
+            "soft": sum(1 for e in experts if e["state"] == "soft"),
+            "blocked": sum(1 for e in events if e["verdict"] in ("hard", "breaker")),
+            "warned": sum(1 for e in events if e["verdict"] == "soft"),
+        },
+    }
+
+
+@app.get("/api/gates/rules")
+def gate_rules(expert: str = "", project: str = "") -> dict[str, Any]:
+    """规则清单与生效阈值。只读：页面靠它画规则表，草稿在前端做。"""
+    spec = gate.load_gates()
+    limits_spec = gate.load_limits()
+    project_id = project or REQUESTER
+    payload: dict[str, Any] = {
+        "enabled": bool(spec.get("enabled", True)),
+        "rules": spec.get("rules") or [],
+        "windows": list(gate.WINDOWS),
+        "metrics": gate.METRICS,
+        "ops": {key: value[1] for key, value in gate.OPS.items()},
+        "verdicts": list(gate.VERDICTS),
+        "limits": limits_spec,
+    }
+    if expert:
+        payload["views"] = gate.rule_view(expert, project_id, REQUESTER)
+        payload["effective"] = gate.effective_limits(expert, project_id, REQUESTER)
+        payload["scope"] = {"expert": expert, "project": project_id}
+    else:
+        payload["views"] = []
+        payload["effective"] = gate.effective_limits_from(limits_spec, "", "", "")
+    return payload
+
+
+@app.post("/api/gates/validate")
+def gate_validate(body: dict[str, Any]) -> dict[str, Any]:
+    """校验规则草案，不落盘。"""
+    return gate.validate_rules(list(body.get("rules") or []))
+
+
+@app.post("/api/gates/simulate")
+def gate_simulate(body: dict[str, Any]) -> dict[str, Any]:
+    """按近 N 小时真实用量重放草案，告诉人会多拦几次。不落盘。"""
+    rules_in = body.get("rules")
+    limits_in = body.get("limits")
+    hours = int(body.get("hours") or 24)
+    result = gate.simulate(rules_in, limits_in, hours=hours)
+    if rules_in is not None:
+        result["validation"] = gate.validate_rules(list(rules_in))
+    if limits_in is not None:
+        _, errors = gate.clean_limits(limits_in)
+        result["limit_errors"] = errors
+    return result
+
+
+@app.post("/api/gates/apply")
+def gate_apply(body: dict[str, Any]) -> dict[str, Any]:
+    """Owner 回编号后才写盘。reason 必填，改动连同操作人一起进审计。"""
+    authorization = str(body.get("authorization", "")).strip()
+    reason = str(body.get("reason", "")).strip()
+    operator = str(body.get("operator", "")).strip() or "Owner"
+    rules_in = body.get("rules")
+    limits_in = body.get("limits")
+    if not authorization:
+        raise HTTPException(400, detail={"code": "AUTHORIZATION_REQUIRED"})
+    if not reason:
+        raise HTTPException(400, detail={"code": "REASON_REQUIRED"})
+    if rules_in is None and limits_in is None:
+        raise HTTPException(400, detail={"code": "NOTHING_TO_APPLY"})
+
+    files: list[tuple[Path, str]] = []
+    if rules_in is not None:
+        verdict = gate.validate_rules(list(rules_in))
+        if not verdict["ok"]:
+            raise HTTPException(400, detail={"code": "RULES_INVALID", "errors": verdict["errors"]})
+        files.append((gate.GATES_PATH, gate.render_rules_yaml(list(rules_in))))
+    if limits_in is not None:
+        cleaned, errors = gate.clean_limits(limits_in)
+        if errors:
+            raise HTTPException(400, detail={"code": "LIMITS_INVALID", "errors": errors})
+        files.append((gate.LIMITS_PATH, gate.render_limits_yaml(cleaned)))
+
+    written: list[dict[str, Any]] = []
+    for path, payload in files:
+        write_channel.authorize(authorization, str(path))
+        outcome = write_channel.write_guarded(
+            {
+                "target": str(path),
+                "payload": payload,
+                "risk": "high",
+                "requester": REQUESTER,
+                "authorization": authorization,
+                "extra": {"operator": operator, "reason": reason, "kind": "gate_rule"},
+            }
+        )
+        try:
+            label = str(path.relative_to(REPO_ROOT))
+        except ValueError:
+            label = str(path)
+        written.append({**outcome, "file": label})
+    ok = all(item["status"] == "committed" for item in written)
+    return {"status": "committed" if ok else "FAILED", "files": written}
+
+
+@app.get("/api/triggers")
+def list_triggers() -> dict[str, Any]:
+    """触发规则清单与上一次结果。只读。"""
+    return triggers.list_triggers()
+
+
+@app.post("/api/triggers/run")
+async def run_triggers() -> dict[str, Any]:
+    """手动跑一次到期检查。总开关关着时只回报，不派单。"""
+    return await triggers.run_due(dispatch=_call_expert)
 
 
 app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")

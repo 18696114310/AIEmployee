@@ -80,6 +80,7 @@ def write_guarded(op: dict[str, Any]) -> dict[str, Any]:
         "risk": risk,
         "requester": op.get("requester", ""),
         "authorization": op.get("authorization", ""),
+        **(op.get("extra") or {}),
     }
     _append(audit_path(), {"status": "pending", "at": _now(), **base})
 

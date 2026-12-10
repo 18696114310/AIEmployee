@@ -25,7 +25,7 @@ const KIND_ICON = { expert: '◈', skill: '◐', memory: '▤', sop: '≡', tool
 const STATUS_TEXT = { busy: '任务中', idle: '空闲', off: '休息' };
 const OPERATOR = 'Owner';
 
-const ICON = { overview: '▦', staff: '♟', flows: '⇄', assets: '◫', investigations: '⌕', tasks: '✓', audit: '⛨' };
+const ICON = { overview: '▦', staff: '♟', flows: '⇄', assets: '◫', gates: '⛭', investigations: '⌕', tasks: '✓', audit: '⛨' };
 
 function fmtNum(n) {
   const v = Number(n) || 0;
@@ -62,6 +62,7 @@ function navHtml(busyCount, taskCount) {
       ['assets', '资产库', ''],
     ]],
     ['运行', [
+      ['gates', '闸门', window.__gateBlocked ? String(window.__gateBlocked) : ''],
       ['investigations', '调研', ''],
       ['tasks', '任务', taskCount ? String(taskCount) : ''],
       ['audit', '例外', busyCount ? String(busyCount) : ''],
@@ -133,6 +134,7 @@ async function renderProject() {
     staff: ['在岗专家', '部长管人、专家做事 · 每人职责、技能与 KPI'],
     flows: ['流程台', '多流程并发 · 人编排，每一步由人派发与推进'],
     assets: ['资产库', '专家 / 技能 / 记忆 / SOP / tool 分层清单'],
+    gates: ['闸门与触发', '频率、阈值、熔断与触发条件 · 阈值改定义层 yaml 即时生效'],
     investigations: ['调研', 'POST /investigate 产生的结构化结论'],
     tasks: ['任务', '队列任务与状态流转、peer-review 闸门'],
     audit: ['例外', 'append-only 审计与质疑记录'],
@@ -150,6 +152,7 @@ async function renderProject() {
 async function renderTab() {
   const map = {
     overview: renderOverview, staff: renderStaff, flows: renderFlows, assets: renderAssets,
+    gates: renderGates,
     investigations: renderInvestigations, tasks: renderTasks, audit: renderAudit,
   };
   await (map[currentTab] || renderOverview)();
@@ -196,6 +199,278 @@ async function renderOverview() {
     <div class="card"><div class="card-head"><h2>token 使用分布</h2><span class="hint">按人</span></div>${allocation || '<p class="empty-line">暂无数据</p>'}</div>
     <div class="card"><div class="card-head"><h2>两级管理职责</h2><span class="hint">编制约束</span></div>${dutyCard()}</div>
     <div class="card"><div class="card-head"><h2>部门编制</h2><span class="hint">共 ${p.summary.departments} 个部门</span></div>${depts || '<p class="empty-line">没有在岗卡</p>'}</div>`;
+}
+
+/* ---------- 闸门与触发 ---------- */
+const GATE_STATE = {
+  ok: ['正常', 'ok'], soft: ['预警', 'warn'], hit: ['命中', 'danger'],
+  off: ['停用', 'off'], open: ['未设阈值', 'off'],
+};
+const VERDICT_TEXT = { soft: '预警放行', hard: '已拦下', breaker: '熔断' };
+const VERDICT_NAME = { soft: '预警', hard: '硬拦', breaker: '熔断' };
+const GATE_DOT = { ok: 'idle', soft: 'off', hit: 'danger', off: 'off', open: 'off' };
+
+const LIMIT_FIELDS = [
+  ['min_interval_s', '同一专家两次派单最小间隔（秒）'],
+  ['max_calls_per_minute', '每分钟调用次数'],
+  ['max_calls_per_hour', '每小时调用次数'],
+  ['max_tokens_per_hour', '每小时 token 上限'],
+  ['max_tokens_per_day', '每日 token 上限'],
+  ['max_tokens_per_month', '每月 token 上限'],
+  ['max_consecutive_errors', '连续失败几次触发熔断'],
+  ['cooldown_s', '熔断冷却时长（秒）'],
+  ['max_repeat_fingerprint', '同一问题重复上限'],
+  ['soft_ratio', '预警比例（0–1）'],
+];
+
+let gateExpert = null;
+let gateDraft = null;
+
+async function renderGates() {
+  const proj = encodeURIComponent(projectId);
+  const data = await api(`/api/projects/${proj}/gates`);
+  if (data.detail && data.detail.code) { $('tab-body').innerHTML = '<p class="empty-line">读取失败</p>'; return; }
+  const trig = await api('/api/triggers').catch(() => ({ enabled: false, rules: [] }));
+  const experts = data.experts || [];
+  const events = data.events || [];
+  const counts = data.counts || { blocked: 0, warned: 0, breaker: 0, soft: 0 };
+  window.__gateBlocked = counts.blocked;
+
+  if (!experts.length) {
+    $('tab-body').innerHTML = '<div class="card"><p class="empty-line">这个项目还没有在岗专家，闸门暂不适用。</p></div>';
+    return;
+  }
+  if (!gateExpert || !experts.some((e) => e.expert === gateExpert)) gateExpert = experts[0].expert;
+
+  const rulesData = await api(`/api/gates/rules?expert=${encodeURIComponent(gateExpert)}&project=${proj}`)
+    .catch(() => ({ views: [], enabled: false, limits: { defaults: {} } }));
+  const views = rulesData.views || [];
+  const current = experts.find((e) => e.expert === gateExpert) || {};
+
+  const [stateLabel, stateCls] = GATE_STATE[current.state] || ['正常', 'ok'];
+  const cd = current.cooldown_remaining_s ? ` · 剩 ${current.cooldown_remaining_s}s` : '';
+  const l = current.limits || {};
+  const u = current.usage || {};
+  const soft = Number(current.soft_ratio || 0.8);
+
+  const expertTabs = experts.map((e) => `<button class="etab ${e.expert === gateExpert ? 'on' : ''}" data-gate-expert="${esc(e.expert)}">
+    ${esc(e.name || e.expert)}${e.state === 'breaker' ? ' <span class="tag danger">熔断</span>' : ''}</button>`).join('');
+
+  const ruleRows = views.map((r) => {
+    const [label, cls] = GATE_STATE[r.state] || ['正常', 'ok'];
+    const pct = Math.min(100, Math.round((r.ratio || 0) * 100));
+    const barCls = r.state === 'hit' ? 'danger' : (r.state === 'soft' ? 'warn' : '');
+    const meter = (r.state === 'off' || r.state === 'open')
+      ? `<span class="rule-val muted">${r.state === 'open' ? '不限' : '已停用'}</span>`
+      : `<div class="rule-bar"><i class="${barCls}" style="width:${pct}%"></i></div>
+         <span class="rule-val">${esc(r.called)} / ${esc(r.threshold_text)}</span>`;
+    return `<div class="rule-row ${r.enabled ? '' : 'is-off'}">
+      <span class="dot ${GATE_DOT[r.state] || 'idle'}"></span>
+      <div class="rule-main"><span class="rule-id">${esc(r.id)}</span><span class="rule-desc">${esc(r.desc)}</span></div>
+      <span class="rule-expr">${esc(r.expr)}</span>
+      <span class="rule-meter">${meter}</span>
+      <span class="tag ${cls}">${label}</span>
+      <span class="rule-verdict">${esc(VERDICT_NAME[r.verdict] || r.verdict)}</span>
+    </div>`;
+  }).join('');
+
+  const eventRows = events.map((e) => {
+    const cls = e.verdict === 'soft' ? 'warn' : 'danger';
+    const d = e.detail || {};
+    const extra = d.retry_after_s ? ` · 建议 ${d.retry_after_s}s 后重试` : (d.used != null ? ` · ${fmtNum(d.used)}/${fmtNum(d.limit)}` : '');
+    const rule = d.rule_id ? ` [${d.rule_id}]` : '';
+    return `<div class="event-row">
+      <span class="tag ${cls}">${VERDICT_TEXT[e.verdict] || esc(e.verdict)}</span>
+      <span class="grow">${esc(e.expert)}${esc(rule)} · ${esc(d.why || e.code)}${esc(extra)}</span>
+      <span class="faint">${esc(String(e.at || '').slice(5, 16).replace('T', ' '))}</span>
+    </div>`;
+  }).join('');
+
+  const ruleRowsTrig = (trig.rules || []).map((r) => {
+    const cond = (r.conditions || []).map((c) => `${c.field} ${c.op} ${c.value}`).join(' · ') || '无条件';
+    const when = r.kind === 'schedule' ? `定时 ${r.cron || ''}` : `事件 ${r.event || ''}`;
+    return `<div class="event-row">
+      <span class="tag ${r.enabled ? 'ok' : 'off'}">${r.enabled ? '启用' : '关闭'}</span>
+      <span class="grow"><b>${esc(r.id)}</b> ${esc(r.desc || '')}<br><span class="faint">${esc(when)} · 条件 ${esc(cond)} · 动作 ${esc(r.action)}</span></span>
+      <span class="faint">${esc(r.last ? r.last.status : '未运行')}</span>
+    </div>`;
+  }).join('');
+
+  const usageBars = [
+    ['今日 token', (u.day || {}).tokens || 0, l.max_tokens_per_day],
+    ['本月 token', (u.month || {}).tokens || 0, l.max_tokens_per_month],
+    ['本小时 token', (u.hour || {}).tokens || 0, l.max_tokens_per_hour],
+  ].map(([label, used, limit]) => `<div class="alloc-row"><span>${label}</span>${gateBar(used, limit, soft)}</div>`).join('');
+
+  $('tab-body').innerHTML = `
+    <div class="stats">
+      ${statCard('被拦次数', counts.blocked, '次', 'warn-b', '⛔')}
+      ${statCard('预警次数', counts.warned, '次', 'info-b', '◔')}
+      ${statCard('熔断中', counts.breaker, '人', 'accent-b', '◷')}
+      ${statCard('规则', views.filter((r) => r.enabled).length, `/ ${views.length}`, '', '⛭')}
+    </div>
+    <div class="card gate-card">
+      <div class="card-head">
+        <h2>闸门规则</h2>
+        <span class="hint">${rulesData.enabled ? '总闸启用' : '总闸已关'} · 判定住 gates.yaml，数值住 limits.yaml，改完即时生效</span>
+      </div>
+      <div class="expert-tabs">${expertTabs}</div>
+      <div class="gate-brief">
+        <span class="tag ${stateCls}">${stateLabel}${cd}</span>
+        <span class="faint">${esc(current.name || gateExpert)} · 连续失败 ${current.consecutive_errors || 0}</span>
+      </div>
+      ${usageBars}
+      <div class="rule-head"><span></span><span>规则</span><span>判定式</span><span>当前 / 阈值</span><span>状态</span><span>级别</span></div>
+      ${ruleRows || '<p class="empty-line">还没有规则</p>'}
+      <div class="rule-foot">
+        <button id="gate-edit" class="btn primary">改规则与阈值</button>
+        <span class="hint">改动先跑模拟，确认会拦几次，再填 Owner 授权编号落盘</span>
+      </div>
+    </div>
+    <div class="card"><div class="card-head"><h2>最近被拦与预警</h2><span class="hint">gate_events · 被拦的请求不进幂等账本</span></div>
+      ${eventRows || '<p class="empty-line">还没有触发过闸门</p>'}</div>
+    <div class="card"><div class="card-head"><h2>触发规则</h2><span class="hint">${trig.enabled ? '总开关已开' : '总开关关闭 · 改 triggers.yaml 的 enabled'}</span></div>
+      ${ruleRowsTrig || '<p class="empty-line">还没有规则</p>'}</div>`;
+
+  $('tab-body').querySelectorAll('[data-gate-expert]').forEach((b) => b.addEventListener('click', () => {
+    gateExpert = b.dataset.gateExpert;
+    renderGates();
+  }));
+  const edit = $('gate-edit');
+  if (edit) edit.addEventListener('click', () => openGateEditor(rulesData));
+}
+
+function gateBar(used, limit, soft) {
+  if (!limit) return '<span class="alloc-val">未设限</span>';
+  const pct = Math.min(100, Math.round((used / limit) * 100));
+  const cls = pct >= 100 ? 'danger' : (pct >= soft * 100 ? 'warn' : '');
+  return `<div class="alloc-bar"><i class="${cls}" style="width:${pct}%"></i></div><span class="alloc-val">${fmtNum(used)} / ${fmtNum(limit)}</span>`;
+}
+
+async function openGateEditor(rulesData) {
+  const rules = JSON.parse(JSON.stringify(rulesData.rules || []));
+  const limits = JSON.parse(JSON.stringify(rulesData.limits || {}));
+  const defaults = limits.defaults || {};
+  const scopes = limits.scopes || [];
+  gateDraft = { rules, defaults, scopes };
+
+  const ruleRows = rules.map((r, index) => {
+    const literal = 'threshold' in r;
+    const ref = r.threshold_ref || '';
+    const value = literal ? r.threshold : (defaults[ref] ?? 0);
+    const input = literal
+      ? `<span class="ge-fixed">${esc(String(r.threshold))}</span>`
+      : `<input class="ge-input" data-limit="${esc(ref)}" type="number" step="${ref === 'soft_ratio' ? '0.05' : '1'}" value="${esc(String(value))}" />`;
+    return `<div class="ge-rule">
+      <label class="ge-toggle"><input type="checkbox" data-rule="${index}" ${r.enabled ? 'checked' : ''} /><span></span></label>
+      <div class="ge-rule-main">
+        <span class="rule-id">${esc(r.id)}</span>
+        <span class="rule-desc">${esc(r.desc || '')}</span>
+        <span class="ge-expr">${esc(r.metric)}${r.window ? '_' + r.window : ''} ${esc(r.op)} ${literal ? esc(String(r.threshold)) : '<b>' + esc(ref) + '</b>'}</span>
+      </div>
+      <select class="ge-select" data-verdict="${index}">
+        ${['soft', 'hard', 'breaker'].map((v) => `<option value="${v}" ${r.verdict === v ? 'selected' : ''}>${VERDICT_NAME[v]}</option>`).join('')}
+      </select>
+      ${input}
+    </div>`;
+  }).join('');
+
+  const limitRows = LIMIT_FIELDS.map(([key, label]) => {
+    const value = defaults[key] ?? 0;
+    const usedBy = rules.filter((r) => r.threshold_ref === key).map((r) => r.id).join(', ');
+    const scoped = scopes.filter((s) => s.limits && key in s.limits).length;
+    return `<div class="ge-limit">
+      <label>${esc(key)}<span class="ge-limit-desc">${esc(label)}${usedBy ? ' · 被 ' + esc(usedBy) + ' 使用' : ''}${scoped ? ' · ' + scoped + ' 处 scope 覆盖' : ''}</span></label>
+      <input class="ge-input" data-default="${esc(key)}" type="number" step="${key === 'soft_ratio' ? '0.05' : '1'}" value="${esc(String(value))}" />
+    </div>`;
+  }).join('');
+
+  showModal('闸门规则草案', `
+    <p class="hint">改开关、级别、阈值都不动判定逻辑；判定逻辑本身写在 gates.yaml 的规则里，只能从枚举里选。</p>
+    <div class="ge-section"><div class="ge-cap">规则 · ${rules.length} 条</div>${ruleRows}</div>
+    <div class="ge-section"><div class="ge-cap">阈值默认值 · 命中 scope 时取更严</div>${limitRows}</div>
+    <div id="ge-sim" class="ge-sim"></div>
+    <div class="ge-apply">
+      <input id="ge-auth" placeholder="Owner 授权编号" />
+      <input id="ge-reason" placeholder="改动原因（必填，进审计）" />
+      <div class="modal-actions">
+        <button id="ge-run" class="btn">模拟近 24 小时</button>
+        <button id="ge-submit" class="btn primary">提交落盘</button>
+        <button data-close class="btn">取消</button>
+      </div>
+    </div>`);
+
+  $('modal-body').querySelectorAll('[data-limit]').forEach((input) => input.addEventListener('input', () => {
+    const key = input.dataset.limit;
+    const value = Number(input.value);
+    gateDraft.defaults[key] = key === 'soft_ratio' ? value : Math.round(value);
+    $('modal-body').querySelectorAll(`[data-limit="${key}"]`).forEach((other) => {
+      if (other !== input && String(other.value) !== String(input.value)) other.value = input.value;
+    });
+  }));
+  $('modal-body').querySelectorAll('[data-default]').forEach((input) => input.addEventListener('input', () => {
+    const key = input.dataset.default;
+    const value = Number(input.value);
+    gateDraft.defaults[key] = key === 'soft_ratio' ? value : Math.round(value);
+    $('modal-body').querySelectorAll(`[data-limit="${key}"]`).forEach((other) => { other.value = input.value; });
+  }));
+  $('modal-body').querySelectorAll('[data-rule]').forEach((box) => box.addEventListener('change', () => {
+    gateDraft.rules[Number(box.dataset.rule)].enabled = box.checked;
+  }));
+  $('modal-body').querySelectorAll('[data-verdict]').forEach((sel) => sel.addEventListener('change', () => {
+    gateDraft.rules[Number(sel.dataset.verdict)].verdict = sel.value;
+  }));
+
+  $('ge-run').addEventListener('click', async () => {
+    $('ge-sim').innerHTML = '<p class="hint">重放中…</p>';
+    const sim = await post('/api/gates/simulate', {
+      rules: gateDraft.rules, limits: { defaults: gateDraft.defaults, scopes: gateDraft.scopes }, hours: 24,
+    });
+    $('ge-sim').innerHTML = simHtml(sim);
+  });
+
+  $('ge-submit').addEventListener('click', async () => {
+    const authorization = $('ge-auth').value.trim();
+    const reason = $('ge-reason').value.trim();
+    if (!authorization) { $('ge-sim').innerHTML = '<p class="danger-text">授权编号必填</p>'; return; }
+    if (!reason) { $('ge-sim').innerHTML = '<p class="danger-text">改动原因必填</p>'; return; }
+    const res = await post('/api/gates/apply', {
+      rules: gateDraft.rules,
+      limits: { defaults: gateDraft.defaults, scopes: gateDraft.scopes },
+      authorization, reason, operator: OPERATOR,
+    });
+    if (res.status === 'committed') {
+      hideModal();
+      await renderGates();
+      return;
+    }
+    const why = (res.detail && (res.detail.code || res.detail.errors)) || res.status || '提交失败';
+    $('ge-sim').innerHTML = `<p class="danger-text">${esc(JSON.stringify(why))}</p>`;
+  });
+}
+
+function simHtml(sim) {
+  if (!sim || sim.detail) return `<p class="danger-text">模拟失败：${esc(JSON.stringify(sim))}</p>`;
+  const base = sim.baseline || {};
+  const draft = sim.draft || {};
+  const delta = sim.delta_blocked || 0;
+  const invalid = sim.validation && sim.validation.ok === false;
+  const head = invalid
+    ? `<p class="danger-text">草案不合法：${esc((sim.validation.errors || []).join('；'))}</p>`
+    : '';
+  const hits = (draft.hits || []).slice(0, 6).map((h) => `<div class="event-row">
+      <span class="tag danger">拦</span>
+      <span class="grow">${esc(h.expert)} · ${esc(h.rule_id)} · ${esc(String(h.value))} / ${esc(String(h.threshold))}</span>
+      <span class="faint">${esc(h.at)}</span>
+    </div>`).join('');
+  const cls = delta > 0 ? 'warn' : (delta < 0 ? 'ok' : '');
+  return `${head}
+    <div class="ge-sim-top">
+      <span class="tag ${cls}">${delta === 0 ? '拦截面不变' : (delta > 0 ? '多拦 ' + delta + ' 次' : '少拦 ' + Math.abs(delta) + ' 次')}</span>
+      <span class="faint">近 ${sim.window_hours} 小时重放 ${sim.samples} 次派单 · 现状拦 ${base.blocked || 0} · 草案拦 ${draft.blocked || 0}</span>
+    </div>
+    ${hits}
+    <p class="hint">${sim.skipped_rules && sim.skipped_rules.length ? '不参与重放：' + esc(sim.skipped_rules.join('、')) + '（依赖运行期熔断状态）' : ''}</p>`;
 }
 
 /* ---------- 在岗专家 ---------- */
@@ -366,7 +641,15 @@ function bindFlowActions() {
     const expert = sel ? sel.value : '';
     b.textContent = '执行中…'; b.disabled = true;
     const res = await post(`/api/flows/${encodeURIComponent(activeFlowId)}/dispatch`, { step, expert, operator: OPERATOR });
-    if (res.detail) { b.textContent = '派单失败'; b.disabled = false; return; }
+    if (res.detail) {
+      const d = res.detail;
+      const wait = d.retry_after_s ? ` · ${d.retry_after_s}s 后可试` : '';
+      b.textContent = `${d.code || '派单失败'}${wait}`;
+      b.title = d.message || '';
+      b.disabled = false;
+      b.classList.add('blocked-flash');
+      return;
+    }
     activeFlow = res; await renderFlows();
   }));
   $('tab-body').querySelectorAll('[data-advance]').forEach((b) => b.addEventListener('click', async () => {

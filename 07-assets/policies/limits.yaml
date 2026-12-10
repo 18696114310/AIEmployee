@@ -1,0 +1,26 @@
+version: 1
+# 闸门阈值。写在定义层（本仓），运行用量记在仓外 execution.sqlite3。
+# 数值 0 = 不限。多个 scope 命中时取最严（非 0 取最小值），defaults 打底。
+# soft_ratio：token 用到硬上限的这个比例时记一条预警，不拦。
+
+defaults:
+  min_interval_s: 0
+  max_calls_per_minute: 60
+  max_calls_per_hour: 600
+  max_tokens_per_hour: 500000
+  max_tokens_per_day: 2000000
+  max_tokens_per_month: 0
+  max_consecutive_errors: 5
+  cooldown_s: 300
+  max_repeat_fingerprint: 5
+  soft_ratio: 0.8
+scopes:
+- match:
+    expert: redteam
+  limits:
+    max_calls_per_hour: 120
+    max_tokens_per_day: 600000
+- match:
+    expert: senior-dev
+  limits:
+    max_tokens_per_day: 800000

@@ -12,6 +12,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 
 import assembler
+import gate
 import ledger
 from config import concurrency_limit, load_provision
 from model_gateway import invoke_model
@@ -85,10 +86,54 @@ async def _callback(url: str, payload: dict[str, Any]) -> None:
             continue
 
 
+def _apply_gate(req: InvestigateRequest, decision: dict[str, Any]) -> None:
+    """被拦就记事件并抛 429；软预警只记事件，照常放行。
+
+    拦在 put_pending 之前，所以被拒绝的请求不进幂等账本，稍后重试仍是新的一次。
+    """
+    if not decision["allow"]:
+        ledger.record_gate_event(
+            run_id=req.run_id,
+            expert=req.expert,
+            verdict=decision["verdict"],
+            code=decision["code"],
+            detail=decision["detail"],
+            at=_now(),
+            requester=req.requester,
+            project=req.requester,
+        )
+        raise HTTPException(
+            429,
+            detail={
+                "code": decision["code"],
+                "rule_id": decision.get("rule_id", ""),
+                "message": decision["message"],
+                "why": decision["detail"].get("why", ""),
+                "value": decision.get("value"),
+                "threshold": decision.get("threshold"),
+                "retry_after_s": decision["retry_after_s"],
+                "usage": decision["usage"],
+                "limits": decision["limits"],
+            },
+            headers={"Retry-After": str(decision["retry_after_s"])},
+        )
+    if decision.get("verdict") == "soft":
+        ledger.record_gate_event(
+            run_id=req.run_id,
+            expert=req.expert,
+            verdict="soft",
+            code=decision.get("code") or "GATE_SOFT_TOKEN",
+            detail=decision["detail"],
+            at=_now(),
+            requester=req.requester,
+            project=req.requester,
+        )
+
+
 async def _execute(req: InvestigateRequest, entry: dict[str, Any]) -> dict[str, Any]:
     """一次 execution：同 run_id 串行，跨 run_id 并行。"""
     lock = _run_locks.setdefault(req.run_id, asyncio.Lock())
-    async with lock, _semaphore():
+    async with lock:
         req_hash = ledger.request_hash(req.model_dump())
         existing = ledger.get(req.run_id)
         if existing and existing.get("request_hash") != req_hash:
@@ -101,33 +146,55 @@ async def _execute(req: InvestigateRequest, entry: dict[str, Any]) -> dict[str, 
                 expert=req.expert,
                 error_code=existing.get("error_code", "MODEL_ERROR"),
             ).model_dump()
-        if existing is None:
-            ledger.put_pending(req.run_id, req_hash, req.expert, _now())
 
-        try:
-            budget = {**entry.get("budget_default", {}), **req.budget}
-            system, tools = assembler.assemble(req.expert, req.question, req.requester)
-            payload, usage = await invoke_model(system, tools, req.question, req.context, budget)
-            code = validate_finding(payload)
-            if code:
-                _error(req.run_id, code)
-            result = FindingResult(
-                run_id=req.run_id,
-                expert=req.expert,
-                conclusion=payload["conclusion"],
-                evidence=payload["evidence"],
-                confidence=payload["confidence"],
-                proposed_change=payload["proposed_change"],
-                usage=usage,
-                status="ok",
-            ).model_dump()
-            ledger.put_result(req.run_id, result, usage, _now())
-            return result
-        except HTTPException:
-            raise
-        except Exception as exc:
-            ledger.put_error(req.run_id, "MODEL_ERROR", _now())
-            _error(req.run_id, f"MODEL_ERROR: {exc}", 502)
+        # 幂等之后、动模型之前：已经跑完的直接返回，不占配额，也不受阈值影响。
+        decision = gate.check(
+            expert=req.expert,
+            project=req.requester,
+            requester=req.requester,
+            question=req.question,
+            context=req.context,
+        )
+        _apply_gate(req, decision)
+
+        async with _semaphore():
+            if existing is None:
+                ledger.put_pending(
+                    req.run_id,
+                    req_hash,
+                    req.expert,
+                    _now(),
+                    requester=req.requester,
+                    project=req.requester,
+                    fingerprint=decision.get("fingerprint", ""),
+                )
+
+            try:
+                budget = {**entry.get("budget_default", {}), **req.budget}
+                system, tools = assembler.assemble(req.expert, req.question, req.requester)
+                payload, usage = await invoke_model(
+                    system, tools, req.question, req.context, budget
+                )
+                code = validate_finding(payload)
+                if code:
+                    _error(req.run_id, code)
+                result = FindingResult(
+                    run_id=req.run_id,
+                    expert=req.expert,
+                    conclusion=payload["conclusion"],
+                    evidence=payload["evidence"],
+                    confidence=payload["confidence"],
+                    proposed_change=payload["proposed_change"],
+                    usage=usage,
+                    status="ok",
+                ).model_dump()
+                ledger.put_result(req.run_id, result, usage, _now())
+                return result
+            except HTTPException:
+                raise
+            except Exception as exc:
+                ledger.put_error(req.run_id, "MODEL_ERROR", _now())
+                _error(req.run_id, f"MODEL_ERROR: {exc}", 502)
 
 
 @app.post("/investigate")

@@ -479,3 +479,60 @@ code { background: var(--secondary); padding: 1px 5px; border-radius: 4px; font-
   .asset-layout { grid-template-columns: 1fr; }
   .asset-nav { border-right: 0; padding-right: 0; display: flex; flex-wrap: wrap; gap: 4px; }
 }
+
+/* 闸门与触发面板 */
+.gate-card .alloc-row { grid-template-columns: 108px minmax(0, 1fr) 104px; }
+.alloc-bar i.warn { background: var(--warning); }
+.alloc-bar i.danger { background: var(--danger); }
+.gate-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; font-size: 11px; color: var(--muted-fg); }
+.gate-meta b { color: var(--fg); font-variant-numeric: tabular-nums; }
+.event-row .grow { flex: 1; min-width: 0; }
+.flow-btn.blocked-flash { color: var(--danger); border-color: var(--danger); background: var(--danger-bg); }
+.flow-btn.blocked-flash { color: var(--danger); border-color: var(--danger); background: var(--danger-bg); }
+
+/* 闸门规则表 */
+.dot.danger { background: var(--danger); }
+.expert-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+.etab { font-size: 11px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); color: var(--muted-fg); cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+.etab:hover { background: var(--hover); color: var(--fg); }
+.etab.on { background: var(--accent-bg); color: var(--accent); border-color: var(--accent); font-weight: 500; }
+.gate-brief { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.rule-head, .rule-row { display: grid; grid-template-columns: 14px minmax(0, 1.5fr) 172px 148px 66px 52px; gap: 10px; align-items: center; }
+.rule-head { font-size: 11px; color: var(--faint-fg); padding: 8px 0 6px; border-bottom: 1px solid var(--border); }
+.rule-row { padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+.rule-row.is-off { opacity: .55; }
+.rule-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rule-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rule-desc { color: var(--muted-fg); font-size: 11px; }
+.rule-expr { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--muted-fg); }
+.rule-meter { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.rule-bar { height: 5px; background: var(--secondary); border-radius: 999px; overflow: hidden; }
+.rule-bar i { display: block; height: 100%; background: var(--success); border-radius: 999px; }
+.rule-bar i.warn { background: var(--warning); }
+.rule-bar i.danger { background: var(--danger); }
+.rule-val { font-size: 11px; color: var(--muted-fg); font-variant-numeric: tabular-nums; }
+.rule-val.muted { color: var(--faint-fg); }
+.rule-verdict { font-size: 11px; color: var(--muted-fg); }
+.rule-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+
+/* 规则草案弹窗 */
+.ge-section { margin: 12px 0; }
+.ge-cap { font-size: 11px; color: var(--muted-fg); margin-bottom: 4px; }
+.ge-rule { display: grid; grid-template-columns: 30px minmax(0, 1fr) 74px 96px; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.ge-rule-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ge-expr { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: var(--faint-fg); }
+.ge-toggle input { display: none; }
+.ge-toggle span { display: block; width: 28px; height: 16px; border-radius: 999px; background: var(--secondary); border: 1px solid var(--border-strong); position: relative; cursor: pointer; }
+.ge-toggle span::after { content: ''; position: absolute; left: 2px; top: 1px; width: 11px; height: 11px; border-radius: 50%; background: var(--card); transition: left .12s; }
+.ge-toggle input:checked + span { background: var(--success); border-color: var(--success); }
+.ge-toggle input:checked + span::after { left: 13px; background: #fff; }
+.ge-input { width: 100%; font-size: 12px; padding: 3px 6px; }
+.ge-select { font-size: 11px; padding: 3px 4px; }
+.ge-fixed { font-size: 11px; color: var(--faint-fg); text-align: right; }
+.ge-limit { display: grid; grid-template-columns: minmax(0, 1fr) 118px; gap: 10px; align-items: center; padding: 5px 0; font-size: 12px; }
+.ge-limit label { display: flex; flex-direction: column; gap: 1px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.ge-limit-desc { font-family: inherit; font-size: 10px; color: var(--faint-fg); }
+.ge-sim { margin: 12px 0; }
+.ge-sim-top { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
+.ge-apply { display: flex; flex-direction: column; gap: 8px; }
+.ge-apply input { font-size: 12px; }
