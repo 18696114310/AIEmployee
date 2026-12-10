@@ -1,0 +1,20 @@
+project: investment-system
+name: 投资管理系统
+departments:
+  - id: gm
+    minister: reviewer
+    experts: [redteam]
+  - id: general
+    minister: senior-dev
+    experts: []
+  - id: market
+    minister: reviewer
+    experts: []
+  - id: product
+    minister: senior-dev
+    experts: []
+  - id: rd
+    minister: reviewer
+    experts: [senior-dev]
+channels: [feishu, web, openai-compatible-http]
+mcp_grants: []

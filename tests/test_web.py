@@ -1,0 +1,303 @@
+"""Web 网关：项目视角只读接口、两级职责、KPI 与密钥隔离。"""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location("web_gateway", ROOT / "web/gateway.py")
+gateway = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gateway)
+
+
+@pytest.fixture
+def client(data_dir):
+    with TestClient(gateway.app) as c:
+        yield c
+
+
+def test_index_served(client):
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "one-company" in resp.text
+    assert "project-list" in resp.text
+
+
+def test_projects_list(client):
+    data = client.get("/api/projects").json()
+    assert any(p["id"] == "investment-system" for p in data)
+    p = next(p for p in data if p["id"] == "investment-system")
+    assert p["staff"] >= 2
+    assert "busy" in p and p["busy"] >= 0
+
+
+def test_project_detail_summary(client):
+    data = client.get("/api/projects/investment-system").json()
+    assert data["id"] == "investment-system"
+    assert set(data["summary"]) >= {"departments", "staff", "busy", "today_calls"}
+    assert data["summary"]["departments"] >= 2
+
+
+def test_project_staff_duty_and_kpi(client):
+    data = client.get("/api/projects/investment-system/staff").json()
+    dept = next(d for d in data if d["dept"] == "gm")
+    minister = dept["minister"]
+    assert minister["role"] == "minister"
+    assert minister["duty"]["label"] == "部长 · 管人"
+    assert "排班" in minister["duty"]["scope"]
+    assert "不接具体任务" in minister["duty"]["limit"]
+    redteam = next(b for b in dept["experts"] if b["id"] == "redteam")
+    assert redteam["role"] == "expert"
+    assert redteam["duty"]["label"] == "专家 · 做事"
+    assert "dutyText" in redteam
+    assert set(redteam["kpi"]) >= {"delivered", "calls", "confidence", "tokens", "adoption", "hit_rate"}
+
+
+def test_project_staff_busy_from_task_queue(client, data_dir):
+    task_queue = gateway.task_queue
+    task_queue.init_db()
+    task_queue.create_task(
+        "web-busy-1", "investment-system", "评审结论", severity="major", worker="redteam"
+    )
+    receipt = task_queue.claim("redteam")
+    assert receipt["task_id"] == "web-busy-1"
+    staff = client.get("/api/projects/investment-system/staff").json()
+    dept = next(d for d in staff if d["dept"] == "gm")
+    redteam = next(b for b in dept["experts"] if b["id"] == "redteam")
+    assert redteam["status"] == "busy"
+    assert redteam["current"]["id"] == "web-busy-1"
+    detail = client.get("/api/projects/investment-system").json()
+    assert detail["summary"]["busy"] >= 1
+
+
+def test_project_investigations_from_execution(client, data_dir):
+    from config import data_dir as expert_data_dir
+    import ledger
+
+    ledger.init_db()
+    ledger.put_pending("web-ex-1", "hash", "redteam", "2026-12-10T00:00:00+00:00")
+    ledger.put_result(
+        "web-ex-1",
+        {"conclusion": "证据不足", "confidence": 0.66, "evidence": [], "proposed_change": {}},
+        {"input_tokens": 10, "output_tokens": 5},
+        "2026-12-10T00:01:00+00:00",
+    )
+    rows = client.get("/api/projects/investment-system/investigations").json()
+    hit = next((r for r in rows if r["run_id"] == "web-ex-1"), None)
+    assert hit is not None
+    assert hit["conclusion"] == "证据不足"
+    assert hit["expert"] == "redteam"
+
+    staff = client.get("/api/projects/investment-system/staff").json()
+    dept = next(d for d in staff if d["dept"] == "gm")
+    redteam = next(b for b in dept["experts"] if b["id"] == "redteam")
+    assert redteam["kpi"]["calls"] >= 1
+    assert redteam["kpi"]["confidence"] is not None
+    assert redteam["kpi"]["tokens"] >= 15
+
+
+def test_project_tasks_and_review_flow(client, data_dir):
+    task_queue = gateway.task_queue
+    task_queue.init_db()
+    task_queue.create_task("web-1", "investment-system", "评审结论", severity="major")
+    listed = client.get("/api/projects/investment-system/tasks").json()
+    assert any(t["id"] == "web-1" for t in listed)
+    assert client.post("/api/tasks/claim", json={"worker": "reviewer"}).json()["task_id"] == "web-1"
+    assert client.post("/api/tasks/web-1/complete", json={"artifact": "doc/result.md"}).json()["status"] == "ok"
+    assert client.post("/api/tasks/web-1/review", json={"decision": "revise", "comment": "证据不足"}).json()["status"] == "ok"
+    assert task_queue.get_task("web-1")["status"] == "pending"
+
+
+def test_project_audit_filtered(client, data_dir):
+    from write_channel import write_guarded
+
+    write_guarded(
+        {"target": str(data_dir / "investment-system" / "x.txt"), "payload": "x", "risk": "low", "requester": "test"}
+    )
+    write_guarded(
+        {"target": str(data_dir / "other-project" / "y.txt"), "payload": "y", "risk": "low", "requester": "test"}
+    )
+    records = client.get("/api/projects/investment-system/audit").json()
+    assert any(r["status"] == "committed" for r in records)
+    assert all("other-project" not in str(r.get("target", "")) for r in records)
+
+
+def test_investigate_injects_requester_and_key(client, monkeypatch):
+    """浏览器不传 requester，密钥由网关注入，前端看不到。"""
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {
+                "run_id": "proxy-1", "expert": "redteam", "conclusion": "ok",
+                "evidence": [], "confidence": 0.7, "proposed_change": {},
+                "usage": {"input_tokens": 1, "output_tokens": 1}, "status": "ok",
+            }
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json=None, headers=None):
+            captured["url"] = url
+            captured["json"] = json
+            captured["headers"] = headers
+            return FakeResponse()
+
+    monkeypatch.setenv("INVESTMENT_SYSTEM_API_KEY", "server-only-key")
+    monkeypatch.setattr(gateway.httpx, "AsyncClient", FakeClient)
+    resp = client.post(
+        "/api/investigate",
+        json={
+            "run_id": "proxy-1", "expert": "redteam", "question": "看看这个结论",
+            "context": {"nav": "1.05"}, "mode": "sync", "requester": "attacker-project",
+        },
+    )
+    assert resp.status_code == 200
+    assert captured["json"]["requester"] == "investment-system"
+    assert captured["headers"]["X-API-Key"] == "server-only-key"
+    assert captured["url"].endswith("/investigate")
+    assert "attacker-project" not in str(captured)
+
+
+def test_catalog_lists_experts_channels_departments(client):
+    data = client.get("/api/catalog").json()
+    assert any(e["id"] == "redteam" for e in data["experts"])
+    assert "web" in data["channels"]
+    assert set(data["departments"]) == {"gm", "general", "market", "product", "rd"}
+
+
+def test_project_draft_does_not_write(client, tmp_path):
+    spec = {
+        "project": "new-project",
+        "name": "新项目",
+        "departments": [{"id": "gm", "minister": "reviewer", "experts": ["redteam"]}],
+        "channels": ["web"],
+    }
+    result = client.post("/api/projects/draft", json=spec).json()
+    assert result["status"] == "DRAFT"
+    assert any(Path(d["target"]).parent.name == "new-project" and Path(d["target"]).name == "service.yaml" for d in result["plan"]["drafts"])
+    assert not (ROOT / "10-projects" / "new-project").exists()
+
+
+def test_project_draft_rejects_seat_conflict(client):
+    spec = {
+        "project": "bad-project",
+        "name": "冲突项目",
+        "departments": [{"id": "gm", "minister": "redteam", "experts": ["redteam"]}],
+        "channels": ["web"],
+    }
+    result = client.post("/api/projects/draft", json=spec).json()
+    assert result["status"] == "FAIL"
+    assert result["code"] == "SEAT_CONFLICT"
+
+
+def test_project_apply_requires_authorization(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway.bootstrap, "REPO_ROOT", tmp_path)
+    spec = {
+        "project": "new-project",
+        "name": "新项目",
+        "departments": [{"id": "gm", "minister": "reviewer", "experts": ["redteam"]}],
+        "channels": ["web"],
+    }
+    resp = client.post("/api/projects/apply", json={"spec": spec})
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["code"] == "AUTHORIZATION_REQUIRED"
+    assert not (tmp_path / "10-projects" / "new-project").exists()
+
+
+def test_project_apply_with_authorization_writes(client, tmp_path, monkeypatch):
+    import bootstrap as bootstrap_module
+    import service as service_module
+
+    for folder in ("06-experts/reviewer", "06-experts/redteam", "07-assets/registry"):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    for expert in ("reviewer", "redteam"):
+        (tmp_path / "06-experts" / expert / "expert.md").write_text("---", encoding="utf-8")
+    (tmp_path / "07-assets" / "registry" / "registry.yaml").write_text(
+        (ROOT / "07-assets" / "registry" / "registry.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (tmp_path / "interfaces.yaml").write_text(
+        (ROOT / "interfaces.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    monkeypatch.setattr(gateway.bootstrap, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(gateway.bootstrap, "ASSETS_DIR", tmp_path / "07-assets")
+    monkeypatch.setattr(bootstrap_module, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(bootstrap_module, "ASSETS_DIR", tmp_path / "07-assets")
+    monkeypatch.setattr(bootstrap_module, "DEPARTMENTS", ["gm", "general", "market", "product", "rd"])
+    monkeypatch.setattr(service_module, "REPO_ROOT", tmp_path)
+    spec = {
+        "project": "new-project",
+        "name": "新项目",
+        "departments": [{"id": "gm", "minister": "reviewer", "experts": ["redteam"]}],
+        "channels": ["web"],
+    }
+    done = client.post(
+        "/api/projects/apply", json={"spec": spec, "authorization": "A-NEW-PROJECT"}
+    ).json()
+    assert done["status"] == "applied"
+    assert (tmp_path / "10-projects" / "new-project" / "service.yaml").exists()
+    assert (tmp_path / "08-staffing" / "new-project" / "gm.yaml").exists()
+
+
+def test_asset_validate_and_simulate_are_readonly(client):
+    result = client.post(
+        "/api/assets/validate", json={"kind": "skill", "name": "web-check", "scope": ["investment-system"]}
+    ).json()
+    assert result["status"] == "PASS"
+    assert result["id"] == "web-check@1.0.0"
+    assert not (ROOT / "07-assets" / "skills" / "web-check@1.0.0").exists()
+    impact = client.post("/api/assets/simulate", json={"id": "variance-triage@1.0.0"}).json()
+    assert impact["status"] == "PASS"
+    assert "redteam" in impact["affected_experts"]
+
+
+def test_asset_deploy_requires_authorization(client, tmp_path, monkeypatch):
+    assets = tmp_path / "assets"
+    (assets / "templates").mkdir(parents=True)
+    (assets / "registry").mkdir()
+    (assets / "tools").mkdir()
+    (assets / "templates" / "skill.md").write_text(
+        (ROOT / "04-templates" / "skill.md").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (assets / "registry" / "registry.yaml").write_text(
+        (ROOT / "07-assets" / "registry" / "registry.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    monkeypatch.setattr(gateway.asset_add, "ASSETS_DIR", assets)
+    monkeypatch.setattr(gateway.asset_add, "REGISTRY_PATH", assets / "registry" / "registry.yaml")
+    monkeypatch.setattr(gateway.asset_add, "TEMPLATES_DIR", assets / "templates")
+    monkeypatch.setattr(gateway.asset_add, "REPO_ROOT", tmp_path)
+    validated = client.post("/api/assets/validate", json={"kind": "skill", "name": "web-only"}).json()
+    plan = validated["plan"]
+    plan["target"] = str(tmp_path / "assets" / "skills" / "web-only@1.0.0" / "SKILL.md")
+    plan["registry_entry"]["path"] = "assets/skills/web-only@1.0.0"
+
+    denied = client.post("/api/assets/deploy", json={"plan": plan})
+    assert denied.status_code == 400
+    assert denied.json()["detail"]["code"] == "AUTHORIZATION_REQUIRED"
+    assert not (tmp_path / "assets" / "skills" / "web-only@1.0.0").exists()
+
+    done = client.post(
+        "/api/assets/deploy", json={"plan": plan, "authorization": "A-WEB-ASSET"}
+    ).json()
+    assert done["status"] == "deployed"
+    assert (tmp_path / "assets" / "skills" / "web-only@1.0.0" / "SKILL.md").exists()
+
+
+def test_assets_list_readonly(client):
+    data = client.get("/api/assets").json()
+    assert any(a["kind"] == "sop" for a in data)
+    assert any(a["id"] == "redteam" for a in data)

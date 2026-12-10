@@ -1,0 +1,15 @@
+version: 1
+# 通道登记。通道只呈现，不产生事实，所以一律 source_of_truth: false。
+interfaces:
+  - id: feishu
+    kind: channel
+    source_of_truth: false
+    adapter: inject.py
+  - id: web
+    kind: channel
+    source_of_truth: false
+    adapter: sync_definitions.py
+  - id: openai-compatible-http
+    kind: api
+    source_of_truth: false
+    adapter: expert-service

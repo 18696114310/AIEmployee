@@ -1,0 +1,14 @@
+version: 1
+# 只写环境变量名，密钥值不进仓库。
+requesters:
+  - id: investment-system
+    api_key_env: INVESTMENT_SYSTEM_API_KEY
+    allowed_experts: [redteam, senior-dev, reviewer]
+    allowed_projects: [investment-system]
+    budget_default:
+      max_tokens: 4000
+      timeout_s: 60
+  - id: internal-web
+    api_key_env: INTERNAL_WEB_API_KEY
+    allowed_experts: [redteam, senior-dev, reviewer]
+    allowed_projects: [investment-system]

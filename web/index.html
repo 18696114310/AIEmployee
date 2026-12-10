@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>one-company 控制台</title>
+<link rel="stylesheet" href="/styles.css">
+<script>
+(function () {
+  var saved = null;
+  try { saved = localStorage.getItem('aiemployee-theme'); } catch (e) {}
+  if (!saved) saved = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', saved);
+})();
+</script>
+</head>
+<body>
+<div class="shell">
+  <nav class="side" id="side">
+    <div class="side-brand">
+      <div class="brand-mark">O</div>
+      <div class="brand-text"><strong>one-company</strong><span>AI 员工管理控制台</span></div>
+    </div>
+    <div class="project-switch-wrap">
+      <button id="project-switch" class="project-switch" aria-label="切换项目">
+        <span class="ps-icon" id="ps-icon">投</span>
+        <span class="ps-text"><b id="ps-name">选择项目</b><small id="ps-sub"></small></span>
+        <span class="ps-caret">▾</span>
+      </button>
+      <div id="project-list" class="project-menu" hidden></div>
+    </div>
+    <div id="nav" class="nav"></div>
+    <button id="new-project" class="new-project">+ 接入项目</button>
+    <div class="side-foot">写入需 Owner 回授权编号<br>Web 只呈现，不直接写定义层</div>
+  </nav>
+  <div class="main-wrap">
+    <header class="topbar">
+      <div class="crumb"><span>控制台</span><span class="sep">/</span><b id="crumb-current">项目</b></div>
+      <div class="top-actions">
+        <span class="top-user"><span class="u-dot"></span>Owner</span>
+        <button id="theme-toggle" class="icon-btn" title="切换深浅主题" aria-label="切换深浅主题">◐</button>
+      </div>
+    </header>
+    <main class="main" id="main"><p class="empty-line">加载中</p></main>
+  </div>
+</div>
+<div id="modal" class="modal">
+  <div class="modal-card">
+    <div class="modal-head"><h2 id="modal-title"></h2><button data-close class="modal-x" aria-label="关闭">×</button></div>
+    <div id="modal-body" class="modal-body"></div>
+  </div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

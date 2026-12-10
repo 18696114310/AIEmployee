@@ -1,0 +1,24 @@
+# IDE
+.idea/
+.vscode/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# 运行状态：任务库、执行记录、审计日志都在仓外或运行时产生
+*.sqlite3
+*.db
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+taskdb.json
+
+# 日志
+*.log
+
+# 环境与凭证
+.env
+.env.*

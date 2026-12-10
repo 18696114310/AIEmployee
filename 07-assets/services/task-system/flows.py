@@ -1,0 +1,402 @@
+"""人工编排流程台：SOP 是给人看的菜单，人决定派给谁、何时推进。
+
+数据落在仓外 taskdb.sqlite3，两张表：flow_runs（一次流程）、flow_steps（每个步骤）。
+状态机刻意简单，因为人就是状态机：
+  run:  in_progress -> done
+  step: waiting -> ready -> done
+只有"推进"动作会把下一步从 waiting 变成 ready，系统不自动往下跑。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+SERVICE_DIR = Path(__file__).resolve().parent
+GOVERNANCE_DIR = SERVICE_DIR.parent / "governance"
+if str(GOVERNANCE_DIR) not in sys.path:
+    sys.path.insert(0, str(GOVERNANCE_DIR))
+from write_channel import write_guarded  # noqa: E402
+
+REPO_ROOT = SERVICE_DIR.parents[2]
+SOP_DIR = REPO_ROOT / "07-assets" / "sop"
+REGISTRY_PATH = REPO_ROOT / "07-assets" / "registry" / "registry.yaml"
+
+
+def data_dir() -> Path:
+    raw = os.getenv("AIEMPLOYEE_DATA_DIR")
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (REPO_ROOT.parent / "aiemployee-data").resolve()
+
+
+def db_path() -> Path:
+    return data_dir() / "taskdb.sqlite3"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def init_db() -> None:
+    data_dir().mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path()) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS flow_runs (
+                run_id TEXT PRIMARY KEY,
+                project TEXT NOT NULL,
+                sop_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                context_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                current_step INT NOT NULL,
+                operator TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS flow_steps (
+                run_id TEXT NOT NULL,
+                step INT NOT NULL,
+                expert TEXT NOT NULL,
+                question TEXT NOT NULL,
+                input_from INT,
+                status TEXT NOT NULL,
+                operator TEXT,
+                finding_json TEXT,
+                dispatched_at TEXT,
+                PRIMARY KEY (run_id, step)
+            )
+            """
+        )
+
+
+def _yaml(path: Path) -> dict[str, Any]:
+    try:
+        import yaml
+    except ImportError:
+        return {}
+    if not path.exists():
+        return {}
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+
+def list_sops() -> list[dict[str, Any]]:
+    """SOP 菜单：从注册表取 kind=sop 的条目，正文解析成步骤表。"""
+    registry = _yaml(REGISTRY_PATH)
+    out: list[dict[str, Any]] = []
+    for asset in registry.get("assets", []):
+        if asset.get("kind") != "sop":
+            continue
+        sop_id = str(asset.get("id", ""))
+        sop = parse_sop(sop_id)
+        if sop is None:
+            continue
+        out.append(
+            {
+                "id": sop_id,
+                "name": sop["name"],
+                "steps": sop["steps"],
+                "used_by": list(asset.get("used_by") or []),
+            }
+        )
+    return out
+
+
+def parse_sop(sop_id: str) -> dict[str, Any] | None:
+    """解析 SOP.md 里的 markdown 步骤表：step / expert / question / input_from。"""
+    candidates = [SOP_DIR / sop_id / "SOP.md", SOP_DIR / sop_id.split("@")[0] / "SOP.md"]
+    path = next((p for p in candidates if p.exists()), None)
+    if path is None:
+        return None
+    raw = path.read_text(encoding="utf-8")
+    title = sop_id.split("@")[0]
+    for line in raw.splitlines():
+        if line.startswith("# "):
+            title = line[2:].strip()
+            break
+    steps: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 4:
+            continue
+        if not cells[0].isdigit():
+            continue
+        upstream = None if cells[3] in ("-", "", "—") else int(cells[3])
+        steps.append(
+            {
+                "step": int(cells[0]),
+                "expert": cells[1],
+                "question": cells[2],
+                "input_from": upstream,
+            }
+        )
+    steps.sort(key=lambda s: s["step"])
+    if not steps:
+        return None
+    return {"id": sop_id, "name": title, "steps": steps}
+
+
+def render_question(template: str, context: dict[str, Any]) -> str:
+    """把问题模板里的 {key} 用 context 填值，缺值留空串。"""
+    def fill(match: re.Match[str]) -> str:
+        key = match.group(1)
+        value = context.get(key, "")
+        return str(value)
+    return re.sub(r"\{([a-zA-Z0-9_]+)\}", fill, template)
+
+
+def create_flow(
+    run_id: str,
+    project: str,
+    sop_id: str,
+    context: dict[str, Any],
+    operator: str,
+) -> dict[str, Any]:
+    """建一条流程：第 1 步 ready，其余 waiting。不自动派单。"""
+    init_db()
+    sop = parse_sop(sop_id)
+    if sop is None:
+        return {"status": "FAIL", "code": "SOP_NOT_FOUND", "message": sop_id}
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", run_id):
+        return {"status": "FAIL", "code": "RUN_ID_MISMATCH", "message": run_id}
+    now = _now()
+    with sqlite3.connect(db_path(), timeout=10) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        exists = conn.execute("SELECT 1 FROM flow_runs WHERE run_id=?", (run_id,)).fetchone()
+        if exists:
+            conn.commit()
+            return {"status": "FAIL", "code": "RUN_ID_CONFLICT", "message": run_id}
+        conn.execute(
+            """INSERT INTO flow_runs
+               (run_id, project, sop_id, title, context_json, status, current_step, operator, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                run_id,
+                project,
+                sop_id,
+                sop["name"],
+                json.dumps(context, ensure_ascii=False),
+                "in_progress",
+                sop["steps"][0]["step"],
+                operator,
+                now,
+                now,
+            ),
+        )
+        for s in sop["steps"]:
+            conn.execute(
+                """INSERT INTO flow_steps
+                   (run_id, step, expert, question, input_from, status, operator, finding_json, dispatched_at)
+                   VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL)""",
+                (
+                    run_id,
+                    s["step"],
+                    s["expert"],
+                    render_question(s["question"], context),
+                    s["input_from"],
+                    "ready" if s["step"] == sop["steps"][0]["step"] else "waiting",
+                ),
+            )
+        conn.commit()
+    return get_flow(run_id) or {"status": "FAIL", "code": "NOT_FOUND"}
+
+
+def get_flow(run_id: str) -> dict[str, Any] | None:
+    init_db()
+    with sqlite3.connect(db_path()) as conn:
+        conn.row_factory = sqlite3.Row
+        run = conn.execute("SELECT * FROM flow_runs WHERE run_id=?", (run_id,)).fetchone()
+        if run is None:
+            return None
+        rows = conn.execute(
+            "SELECT * FROM flow_steps WHERE run_id=? ORDER BY step", (run_id,)
+        ).fetchall()
+    data = dict(run)
+    data["context"] = json.loads(data.pop("context_json"))
+    steps: list[dict[str, Any]] = []
+    for row in rows:
+        step = dict(row)
+        if step.get("finding_json"):
+            step["finding"] = json.loads(step.pop("finding_json"))
+        else:
+            step.pop("finding_json")
+        steps.append(step)
+    data["steps"] = steps
+    return data
+
+
+def list_flows(project: str) -> list[dict[str, Any]]:
+    init_db()
+    with sqlite3.connect(db_path()) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT * FROM flow_runs WHERE project=? ORDER BY created_at DESC", (project,)
+        ).fetchall()
+    out = []
+    for row in rows:
+        data = dict(row)
+        data["context"] = json.loads(data.pop("context_json"))
+        out.append(data)
+    return out
+
+
+def pending_dispatch(run_id: str, step: int, expert: str) -> tuple[dict[str, Any] | None, str]:
+    """派单前置校验：步骤必须 ready，返回给网关要调模型的完整请求。
+
+    返回 (payload, "") 表示可派；(None, code) 表示拒绝。
+    """
+    flow = get_flow(run_id)
+    if flow is None:
+        return None, "RUN_ID_UNKNOWN"
+    if flow["status"] != "in_progress":
+        return None, "FLOW_CLOSED"
+    target = next((s for s in flow["steps"] if s["step"] == step), None)
+    if target is None:
+        return None, "STEP_UNKNOWN"
+    if target["status"] != "ready":
+        return None, "ALREADY_DISPATCHED" if target["status"] == "done" else "STEP_NOT_READY"
+    upstream = None
+    if target.get("input_from"):
+        prev = next((s for s in flow["steps"] if s["step"] == target["input_from"]), None)
+        upstream = prev.get("finding") if prev else None
+    context = {**flow["context"], "upstream": upstream}
+    payload = {
+        "run_id": f"{run_id}-s{step}",
+        "expert": expert or target["expert"],
+        "question": target["question"],
+        "context": context,
+    }
+    return payload, ""
+
+
+def record_dispatch(
+    run_id: str, step: int, expert: str, finding: dict[str, Any], operator: str
+) -> bool:
+    """把结论写回步骤，状态 done。事务内校验，防重复派单。"""
+    init_db()
+    with sqlite3.connect(db_path(), timeout=10) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT status FROM flow_steps WHERE run_id=? AND step=?", (run_id, step)
+        ).fetchone()
+        if row is None or row[0] != "ready":
+            conn.commit()
+            return False
+        conn.execute(
+            """UPDATE flow_steps
+               SET status='done', expert=?, operator=?, finding_json=?, dispatched_at=?
+               WHERE run_id=? AND step=?""",
+            (
+                expert,
+                operator,
+                json.dumps(finding, ensure_ascii=False),
+                _now(),
+                run_id,
+                step,
+            ),
+        )
+        conn.commit()
+    return True
+
+
+def advance(run_id: str, step: int, operator: str) -> dict[str, Any]:
+    """人确认结论后推进：下一步 waiting -> ready，最后一步则结案。"""
+    init_db()
+    with sqlite3.connect(db_path(), timeout=10) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        run = conn.execute("SELECT status FROM flow_runs WHERE run_id=?", (run_id,)).fetchone()
+        if run is None:
+            conn.commit()
+            return {"status": "FAIL", "code": "RUN_ID_UNKNOWN"}
+        if run[0] != "in_progress":
+            conn.commit()
+            return {"status": "FAIL", "code": "FLOW_CLOSED"}
+        current = conn.execute(
+            "SELECT status FROM flow_steps WHERE run_id=? AND step=?", (run_id, step)
+        ).fetchone()
+        if current is None or current[0] != "done":
+            conn.commit()
+            return {"status": "FAIL", "code": "STEP_NOT_DONE"}
+        nxt = conn.execute(
+            "SELECT step FROM flow_steps WHERE run_id=? AND step>? ORDER BY step LIMIT 1",
+            (run_id, step),
+        ).fetchone()
+        now = _now()
+        if nxt is None:
+            conn.execute(
+                "UPDATE flow_runs SET status='done', updated_at=? WHERE run_id=?", (now, run_id)
+            )
+            conn.commit()
+            return {"status": "done", "run_id": run_id}
+        conn.execute(
+            "UPDATE flow_steps SET status='ready' WHERE run_id=? AND step=?",
+            (run_id, nxt[0]),
+        )
+        conn.execute(
+            "UPDATE flow_runs SET current_step=?, updated_at=? WHERE run_id=?",
+            (nxt[0], now, run_id),
+        )
+        conn.commit()
+    return {"status": "advanced", "run_id": run_id, "current_step": nxt[0]}
+
+
+def close_flow(run_id: str, operator: str) -> dict[str, Any]:
+    """人主动结案（提前终止），写审计。"""
+    init_db()
+    with sqlite3.connect(db_path(), timeout=10) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        run = conn.execute("SELECT status FROM flow_runs WHERE run_id=?", (run_id,)).fetchone()
+        if run is None:
+            conn.commit()
+            return {"status": "FAIL", "code": "RUN_ID_UNKNOWN"}
+        if run[0] != "in_progress":
+            conn.commit()
+            return {"status": "FAIL", "code": "FLOW_CLOSED"}
+        conn.execute(
+            "UPDATE flow_runs SET status='done', updated_at=? WHERE run_id=?", (_now(), run_id)
+        )
+        conn.commit()
+    write_guarded(
+        {
+            "target": str(data_dir() / "flow-runs" / f"{run_id}.json"),
+            "payload": json.dumps({"run_id": run_id, "operator": operator}, ensure_ascii=False),
+            "risk": "low",
+            "requester": "flow-console",
+        }
+    )
+    return {"status": "done", "run_id": run_id}
+
+
+def flow_events(run_id: str) -> list[dict[str, Any]]:
+    """流程留痕：从 flow_steps 的派单记录拼出人操作流水。"""
+    flow = get_flow(run_id)
+    if flow is None:
+        return []
+    out: list[dict[str, Any]] = [
+        {"kind": "created", "operator": flow["operator"], "at": flow["created_at"], "step": 0}
+    ]
+    for step in flow["steps"]:
+        if step.get("dispatched_at"):
+            out.append(
+                {
+                    "kind": "dispatched",
+                    "operator": step.get("operator") or "",
+                    "at": step["dispatched_at"],
+                    "step": step["step"],
+                    "expert": step["expert"],
+                }
+            )
+    return sorted(out, key=lambda e: str(e["at"]))

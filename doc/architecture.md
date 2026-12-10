@@ -3,8 +3,7 @@
 > 提交：2026-12-10　审批人：Owner　状态：待审批
 >
 > 依据：Owner 手绘层级图 `ai员工管理.drawio`、当前仓库结构、跨系统调用需求，以及四个开源项目的实现思路（AgentFlow、Bundl、Glorbo、Cocopilot）。
-> 本文取代 `architecture-v2-proposal.md` 与上一版服务化方案，以本文件为定稿。上一版中的消费接入层适配器与 MCP 供给层不再保留，理由见第 2 节。
-> 定稿约定：① 项目目录为 `10-projects/<project-id>/`，原 center 概念并入 project；② 事实源在定义层，所有通道与生成物 `source_of_truth: false`；③ 每项目 5 个部门，每部门 1 名部长 + n 名专家，两级到底；④ AI 是变数处理层，自动化系统才是主角；⑤ 跨系统调用由自建专家服务承担，撇开 Hermes。
+> 设计约定：① 项目目录为 `10-projects/<project-id>/`，原 center 概念并入 project；② 事实源在定义层，所有通道与生成物 `source_of_truth: false`；③ 每项目 5 个部门，每部门 1 名部长 + n 名专家，两级到底；④ AI 是变数处理层，自动化系统才是主角；⑤ 跨系统调用由自建专家服务承担，撇开 Hermes。
 
 ## 1 目的
 
@@ -12,13 +11,13 @@
 
 ## 2 背景
 
-仓库现状是三层分离：定义在本仓，任务状态在仓外 `taskdb.json`，运行副本在通道机身。组织为项目 → 5 个部门 → 每部门 1 名部长 + n 名专家。资产分散在 `06-experts/`（人格与专家卡）和 `07-assets/` 的 skills、memory、sop、tools 四个子目录，注册表在 `07-assets/registry/`。通道登记在 `interfaces.yaml`，飞书经 `inject.py` 注入 SOUL，web 经独立仓的 `sync_definitions.py` 生成 `config.json` 快照。
+仓库现状是三层分离：定义在本仓，任务状态在仓外 `taskdb.sqlite3`，运行副本在通道机身。组织为项目 → 5 个部门 → 每部门 1 名部长 + n 名专家。资产分散在 `06-experts/`（人格与专家卡）和 `07-assets/` 的 skills、memory、sop、tools 四个子目录，注册表在 `07-assets/registry/`。通道登记在 `interfaces.yaml`，飞书经 `inject.py` 注入 SOUL，web 经独立仓的 `sync_definitions.py` 生成 `config.json` 快照。
 
-Owner 手绘层级图把关系画成五个方向：项目居中，消费接入层自上进入，资产池在左供复用，能力层在右供算力与状态，MCP 在下把机器人供给其他项目。多轮讨论明确了图中未表达的四点。第一，管理 AI 员工是手段，管理项目细节才是目的，AI 负责记录、质疑、改变变数。第二，自动化运行的系统（如投资管理系统）是主角，AI 只在变数出现时介入。第三，接入与供给可收敛到 Hermes API Server，但本轮决定撇开 Hermes，由本系统自建运行层以取得完全自主。第四，跨系统调用的边界是 AI 只给结论、不碰调用方的存储。
+Owner 手绘层级图把关系画成五个方向：项目居中，消费接入层自上进入，资产池在左供复用，能力层在右供算力与状态，MCP 在下把机器人供给其他项目。图中未表达的四点：第一，管理 AI 员工是手段，管理项目细节才是目的，AI 负责记录、质疑、改变变数。第二，自动化运行的系统（如投资管理系统）是主角，AI 只在变数出现时介入。第三，撇开 Hermes，由本系统自建运行层以取得完全自主。第四，跨系统调用的边界是 AI 只给结论、不碰调用方的存储。
 
-上一版按手绘图设计了消费接入层适配器与 MCP 供给层，现予撤销。撤销理由有两条。消费接入层的 `handle`/`render` 适配器与 MCP 的 `tools/list`/`tools/call` 供给，实质上是在自研一层协议转换；OpenAI 兼容的 HTTP API 已能同时承担内部通道接入和外部系统调用，再包一层只增加维护面。调用方需要的也不是一个工具函数，而是一个能带人格、技能、记忆对话并返回结构化结论的专家。据此，入口统一为专家服务提供的 OpenAI 兼容 HTTP 接口。
+入口统一为专家服务提供的 OpenAI 兼容 HTTP 接口，同时承担内部通道接入和外部系统调用。调用方需要的是能带人格、技能、记忆对话并返回结构化结论的专家，不是单个工具函数。
 
-四个开源项目提供了可直接采用的实现。AgentFlow 把每个专家写成一个 `run(input)` 脚本，提供 HTTP 同步/异步执行、callback 回调、execution id 幂等、token 用量记账和 API key 鉴权，对应本设计要自建的专家服务运行层。Bundl 把 corpus 定义一次编译部署到多个运行时，区分 always-on 与 on-demand 技能，并提供 validate、simulate、deploy 三件套，对应本设计的资产池自动化。Glorbo 以全 markdown 文件为事实源，用 AGENT.md 写身份、权限、预算，以 peer-review gate 做质疑，以单一写通道加 append-only 审计强制授权，对应本设计的授权与质疑机制。Cocopilot 用任务队列让 agent 主动 claim 与 complete，配 context packs、审批与 SSE 推送，对应本设计的任务系统派活模式。四者没有覆盖的部分是项目细节结构与本仓的红线体系，仍需本仓自行定义。
+四个开源项目提供了可直接采用的实现：AgentFlow 把每个专家写成一个 `run(input)` 脚本，提供 HTTP 同步/异步执行、callback 回调、execution id 幂等、token 用量记账和 API key 鉴权；Bundl 把 corpus 定义一次编译部署到多个运行时，区分 always-on 与 on-demand 技能，并提供 validate、simulate、deploy 三件套；Glorbo 以全 markdown 文件为事实源，用 AGENT.md 写身份、权限、预算，以 peer-review gate 做质疑，以单一写通道加 append-only 审计强制授权；Cocopilot 用任务队列让 agent 主动 claim 与 complete，配 context packs、审批与 SSE 推送。四者没有覆盖的项目细节结构与本仓红线体系，由本仓自行定义。
 
 ## 3 术语
 
@@ -81,7 +80,7 @@ flowchart LR
   ES -->|invokeModel| C["能力层 模型"]
   ES -->|claim / complete| T["任务队列"]
   A --> D["定义层 本仓 YAML + markdown"]
-  T --> DB["仓外 taskdb.json"]
+  T --> DB["仓外 taskdb.sqlite3"]
   ES -->|FindingResult| X
   OWNER["Owner"] -->|维护定义| A
   AUTH["授权与审计"] -.->|写操作闸门| ES
@@ -115,10 +114,12 @@ flowchart LR
   SYS --> LLM["能力层 invokeModel"]
   TOOLS --> LLM
   LLM -->|submit_finding| RES["FindingResult"]
-  RES --> LEDGER["execution 幂等 + token 记账"]
+  RES --> LEDGER["run_id 幂等 + token 记账"]
 ```
 
-专家服务是常驻 HTTP 服务，唯一对外入口。装配器 `assemble()` 读定义层，产出 `system` 与 `tools`：人格、记忆规则、SOP 拼进 system，技能转成 function schema 进 tools，记忆内容按 scope 读出后拼进 system 尾部。工具执行器处理模型点名调用的工具，回填结果后再次请求模型。每次请求生成 execution id 作幂等键，token 用量记入账本。借鉴 AgentFlow：每个专家对应一个 `run(input)` 脚本，服务只负责调度、鉴权、记账；借鉴 Hermes 的 `expert-router` 思路，按请求参数 `expert` 追加人格段，而不改动 SOUL 文件，使一份 profile 能服务多个专家。
+专家服务是常驻 HTTP 服务，唯一对外入口。装配器 `assemble()` 读定义层，产出 `system` 与 `tools`：人格、记忆规则、SOP 拼进 system，技能转成 function schema 进 tools，记忆内容按 scope 读出后拼进 system 尾部。工具执行器处理模型点名调用的工具，回填结果后再次请求模型。每次请求按 `run_id` 建立 execution 记录作幂等键，token 用量记入账本。借鉴 AgentFlow：每个专家对应一个 `run(input)` 脚本，服务只负责调度、鉴权、记账；借鉴 Hermes 的 `expert-router` 思路，按请求参数 `expert` 追加人格段，而不改动 SOUL 文件，使一份 profile 能服务多个专家。
+
+并发与隔离：`run_id` 是唯一幂等键，重复提交命中后直接返回首次结果，不进模型队列。调度层用并发闸门限制同时在途的模型调用数：本地模型按显存容量、云端模型按 rate limit 配置具体数值，不在文档中写死；拿不到槽位的请求排队或转异步返回 `202`。同一 `run_id` 的多轮调用（模型 → 工具 → 模型 → `submit_finding`）在同一执行上下文里串行，共享上下文与 token 账本；不同 `run_id` 之间并行。模型调用与状态写入解耦：结果先写 execution 记录，整次请求跑完再一次性事务写任务库。
 
 注意：AI 只给结论，`proposed_change` 字段只是建议。是否改变、如何落盘由调用方决定。
 
@@ -143,7 +144,7 @@ flowchart TB
 ```mermaid
 flowchart TB
   SYS["自动化系统运行"] --> EV["事件埋点 状态变更 交付 阻塞"]
-  EV --> DB["仓外任务库 taskdb.json"]
+  EV --> DB["仓外任务库 taskdb.sqlite3"]
   DB --> Q["任务队列"]
   Q -->|claim| E["专家"]
   E -->|complete| Q
@@ -155,6 +156,8 @@ flowchart TB
 ```
 
 任务系统借鉴 Cocopilot：改成任务队列，专家主动 claim 与 complete，每次状态变更、交付、阻塞都自动落一条结构化事件，替代人工汇报。质疑需要基线，任务目标、`acceptance`、SOP、历史值构成预期，采集的事件流构成实际，二者比对得到偏差。借鉴 Glorbo 的 peer-review gate：严重度为 major 或 critical 的结果自动路由给评审专家，裁决分 approve、revise、block 三种，revise 带意见打回原作者。注意：质疑宁可漏报不可误报，规则先筛、模型只复核高置信度疑点。
+
+并发保证：任务库采用 SQLite WAL 模式。`claim` 在一个 `BEGIN IMMEDIATE` 事务内完成查状态与置 `in_progress`，两个专家同时领同一任务只有一个成功；事件流追加走 WAL，并发读、串行写；事务保证崩溃时要么全成要么全不成。
 
 ### 5.5 授权与审计
 
@@ -213,7 +216,7 @@ flowchart LR
 | `usage` | object | input、output token 数 |
 | `status` | enum | `ok` / `error` |
 
-行为：校验 API key 与 `requester` 授权范围；查 execution id 幂等，命中则直接返回；调 `assemble` 装配 system 与 tools；经 `invokeModel` 发起带工具的对话；用 `tool_choice` 强制模型调用 `submit_finding`；校验结论结构，写 execution 记录与 token 账；返回 `FindingResult`。`mode=async` 时立即返回 `202` 与 `run_id`，调用方轮询或用 callback 取结果。
+行为：校验 API key 与 `requester` 授权范围；查 `run_id` 幂等，命中则直接返回；调 `assemble` 装配 system 与 tools；经 `invokeModel` 发起带工具的对话；用 `tool_choice` 强制模型调用 `submit_finding`；校验结论结构，写 execution 记录与 token 账；返回 `FindingResult`。`mode=async` 时立即返回 `202` 与 `run_id`，调用方轮询或用 callback 取结果。
 
 异常：`requester` 未授权返回 `REQUESTER_UNAUTHORIZED`；专家卡不存在返回 `EXPERT_CARD_MISSING`；重复 `run_id` 且参数不一致返回 `RUN_ID_CONFLICT`；超时返回 `BUDGET_EXCEEDED`；模型调用失败返回 `MODEL_ERROR` 且不改账本。
 
@@ -245,7 +248,7 @@ flowchart LR
 
 路径：`07-assets/services/task-system/queue.py`，函数 `claim(worker: str) -> TaskReceipt | None`、`complete(task_id: str, result: TaskResult) -> bool`。
 
-`claim`：入参 `worker` 为专家 id；出参为任务回执或空。行为：从队列取一条 `assigned` 或 `pending` 任务，置为 `in_progress`，写一条事件；一个任务同时只归一名专家。异常：无可用任务返回空，不报错。
+`claim`：入参 `worker` 为专家 id；出参为任务回执或空。行为：在一个 `BEGIN IMMEDIATE` 事务内查队列取一条 `assigned` 或 `pending` 任务、置为 `in_progress`、写一条事件，事务提交后返回回执；一个任务同时只归一名专家。异常：无可用任务返回空，不报错。
 
 `complete`：入参 `task_id` 与 `result`，`result` 含工件引用与自检结论；出参 `bool`。行为：写工件到仓外任务库，回一份快照到 `09-tasks/`；按严重度决定是否触发 peer-review 闸门；写完成事件。异常：任务状态非 `in_progress` 返回 `TASK_STATE_INVALID`；缺工件引用返回 `ARTIFACT_MISSING`。
 
@@ -286,25 +289,9 @@ flowchart LR
 | 阶段 | 内容 | 完成标准 |
 |---|---|---|
 | P0 打通 | 建 expert-service 骨架，接一个专家（建议 `redteam`），人格与边界拼 system，`submit_finding` 强制返回，手动发一条 `/investigate` 拿到结论单 | 结论单字段齐全，可人工核对 |
-| P1 运行层 | 加 execution 幂等、`provision.yaml` 授权、token 记账、异步模式与 callback | 重复 run_id 不重复调用，账本与调用方对应 |
+| P1 运行层 | 加 `run_id` 幂等与 execution 记录、`provision.yaml` 授权、token 记账、异步模式与 callback、并发闸门与请求隔离 | 重复 run_id 不重复调用，账本与调用方对应；并发请求不串上下文，幂等命中不重复调模型 |
 | P2 资产自动化 | 按 validate、simulate、deploy 三件套实现 asset-add，技能区分 always-on 与 on-demand | 新增一个技能只需填正文并对草稿点头 |
-| P3 任务与质疑 | 任务队列改为 claim/complete，埋点产出事件流，接 peer-review 闸门 | 严重结果自动进评审，质疑有认领与关闭状态 |
+| P3 任务与质疑 | 任务队列改为 claim/complete，埋点产出事件流，接 peer-review 闸门 | 严重结果自动进评审，质疑有认领与关闭状态；两个专家同时 claim 同一任务，只有一个成功 |
 | P4 治理 | 单一写通道、append-only 审计、Owner 例外视图 | 所有写操作可在审计日志中追溯 |
 
-### 7.2 待定参数
-
-1. P0 起步专家是否采用 `redteam`。该专家做否定性评审，适合质疑场景。
-2. `provision.yaml` 授权哪些外部项目调用，以及各自可访问的项目与部门范围。
-3. 同步还是异步起步。建议 P0 同步，P1 再补异步，降低首版复杂度。
-4. 工具是否第一期上线。建议 P0、P1 只用 `context` 传材料，结论单稳定后再给只读工具写 schema。
-
-### 7.3 采用开源项目的代价
-
-| 采用项 | 获得 | 代价 |
-|---|---|---|
-| AgentFlow 思路 | HTTP 执行、幂等、计费、回调的实现范式 | 本仓需自建运行层；不引入其平台，无单管理员与明文密钥问题 |
-| Bundl 思路 | validate、simulate、deploy 三件套，技能分级加载 | 需为本仓模板写草稿生成与双向核对逻辑 |
-| Glorbo 思路 | peer-review 质疑闸门、单一写通道、append-only 审计 | 需在本仓定义严重度分级与授权编号规则 |
-| Cocopilot 思路 | 任务队列 claim/complete、context packs、审批、SSE | 任务语义需与现有 `taskdb.json` 对齐，避免两套状态 |
-
-注意：本仓红线由单一写通道在代码层强制，任何外部项目不能替代。跨系统调用中 AI 不写调用方存储，这条边界不因采用开源项目而改变。
+注意：本仓红线由单一写通道在代码层强制，任何外部项目不能替代。跨系统调用中 AI 不写调用方存储。

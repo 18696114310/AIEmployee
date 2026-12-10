@@ -1,0 +1,5 @@
+id: investment-system
+name: 投资管理系统
+departments: [gm, general, market, product, rd]
+channels: [feishu, web, openai-compatible-http]
+status: active
