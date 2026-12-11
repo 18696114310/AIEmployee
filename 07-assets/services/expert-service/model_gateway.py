@@ -6,10 +6,34 @@ import os
 from typing import Any
 
 import httpx
+import yaml
 
+from config import REPO_ROOT
 from tools import SUBMIT_FINDING_SCHEMA, execute_tool
 
 TOOL_NAME = "submit_finding"
+
+
+def _resolve(model_id: str | None) -> dict[str, Any]:
+    """按模型注册表解析路由；未指定用默认；环境变量凭证永远优先、不落盘。"""
+    path = REPO_ROOT / "07-assets" / "registry" / "models.yaml"
+    data = {}
+    if path.exists():
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    models = {str(m.get("id")): m for m in (data.get("models") or [])}
+    target = model_id or data.get("default")
+    m = models.get(str(target)) if target else None
+    if m is None:
+        return {"backend": os.getenv("MODEL_BACKEND", "mock").lower()}
+    route = m.get("route") or {}
+    backend = str(m.get("backend") or os.getenv("MODEL_BACKEND", "mock")).lower()
+    return {
+        "backend": backend,
+        "model": str(route.get("model") or os.getenv("MODEL_NAME", "local-model")),
+        "base_url": os.getenv(str(route.get("base_url_env") or "MODEL_BASE_URL"), "").rstrip("/"),
+        "api_key": os.getenv(str(route.get("api_key_env") or "MODEL_API_KEY"), ""),
+        "name": str(m.get("name") or target),
+    }
 
 
 async def invoke_model(
@@ -18,13 +42,15 @@ async def invoke_model(
     question: str,
     context: dict[str, Any],
     budget: dict[str, Any],
+    model_id: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, int]]:
     """返回 (finding, usage)。finding 已通过结构校验，usage 记本次 token。"""
-    backend = os.getenv("MODEL_BACKEND", "mock").lower()
+    cfg = _resolve(model_id)
+    backend = cfg["backend"]
     if backend == "mock":
         return _mock(question, context, system)
     if backend in ("openai-compatible", "local", "cloud"):
-        return await _openai_compatible(system, tools, question, context, budget)
+        return await _openai_compatible(system, tools, question, context, budget, cfg)
     raise ValueError(f"unknown MODEL_BACKEND: {backend}")
 
 
@@ -54,10 +80,12 @@ async def _openai_compatible(
     question: str,
     context: dict[str, Any],
     budget: dict[str, Any],
+    cfg: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, int]]:
-    base_url = os.getenv("MODEL_BASE_URL", "").rstrip("/")
-    api_key = os.getenv("MODEL_API_KEY", "")
-    model = os.getenv("MODEL_NAME", "local-model")
+    cfg = cfg or _resolve(None)
+    base_url = cfg.get("base_url") or os.getenv("MODEL_BASE_URL", "").rstrip("/")
+    api_key = cfg.get("api_key") or os.getenv("MODEL_API_KEY", "")
+    model = cfg.get("model") or os.getenv("MODEL_NAME", "local-model")
     if not base_url:
         raise ValueError("MODEL_BASE_URL 未配置")
     messages: list[dict[str, Any]] = [

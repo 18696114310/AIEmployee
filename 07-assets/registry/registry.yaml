@@ -2,6 +2,7 @@ version: 1
 # 注册表只管编号、版本、归属、注入范围；正文在引用指向的目录里。
 assets:
   - id: redteam
+    name: 红队评审
     kind: expert
     version: 1.0.0
     path: 06-experts/redteam
@@ -9,6 +10,7 @@ assets:
     always_on: false
     verified_at: 2026-12-10
   - id: senior-dev
+    name: 高级开发
     kind: expert
     version: 1.0.0
     path: 06-experts/senior-dev
@@ -16,6 +18,7 @@ assets:
     always_on: false
     verified_at: 2026-12-10
   - id: reviewer
+    name: 评审专家
     kind: expert
     version: 1.0.0
     path: 06-experts/reviewer
@@ -23,6 +26,7 @@ assets:
     always_on: false
     verified_at: 2026-12-10
   - id: variance-triage@1.0.0
+    name: 变数分诊
     kind: skill
     version: 1.0.0
     path: 07-assets/skills/variance-triage@1.0.0
@@ -31,14 +35,16 @@ assets:
     tags: [变数, 异常, 风险, 阻塞]
     verified_at: 2026-12-10
   - id: investment-system@1.0.0
+    name: 投资系统记忆
     kind: memory
     version: 1.0.0
     path: 07-assets/memory/investment-system
     scope: [investment-system]
-    used_by: [redteam, senior-dev, reviewer]
+    used_by: [redteam, senior-dev]
     always_on: false
     verified_at: 2026-12-10
   - id: investigate@1.0.0
+    name: 调研流程
     kind: sop
     version: 1.0.0
     path: 07-assets/sop/investigate
@@ -46,6 +52,7 @@ assets:
     always_on: false
     verified_at: 2026-12-10
   - id: nav-audit@1.0.0
+    name: 净值异常排查
     kind: sop
     version: 1.0.0
     path: 07-assets/sop/nav-audit
@@ -53,9 +60,17 @@ assets:
     always_on: false
     verified_at: 2026-12-10
   - id: read-context@1.0.0
+    name: 读取上下文
     kind: tool
     version: 1.0.0
     path: 07-assets/tools/read-context
     used_by: [redteam]
     always_on: false
     verified_at: 2026-12-10
+  - id: data-researcher
+    name: 数据调研员
+    kind: expert
+    version: 1.0.0
+    path: 06-experts/data-researcher
+    used_by: []
+    always_on: false

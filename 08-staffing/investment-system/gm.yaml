@@ -1,5 +1,5 @@
 project: investment-system
 dept: gm
 minister: reviewer
-experts: [redteam]
+experts: [redteam, data-researcher]
 status: active

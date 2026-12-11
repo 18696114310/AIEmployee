@@ -49,16 +49,30 @@ for extra in (BOOTSTRAP_DIR, ASSET_ADD_DIR, GOVERNANCE_DIR):
 bootstrap = _load("web_bootstrap", BOOTSTRAP_DIR / "bootstrap.py")
 asset_add = _load("web_asset_add", ASSET_ADD_DIR / "asset_add.py")
 write_channel = _load("web_write_channel", GOVERNANCE_DIR / "write_channel.py")
+expert_edit = _load("web_expert_edit", WEB_DIR / "expert_edit.py")
+model_admin = _load("web_model_admin", WEB_DIR / "model_admin.py")
+staffing_edit = _load("web_staffing_edit", WEB_DIR / "staffing_edit.py")
+assessment = _load("web_assessment", WEB_DIR / "assessment.py")
 
 EXPERT_SERVICE_URL = os.getenv("EXPERT_SERVICE_URL", "http://127.0.0.1:8765").rstrip("/")
 API_KEY_ENV = "INVESTMENT_SYSTEM_API_KEY"
 REQUESTER = "investment-system"
+WEB_OPERATOR = "web-console"  # 网页上的人工操作，审计里要和调用方分开
 DUTY = {
     "minister": {"label": "部长 · 管人", "scope": "排班 · 上岗 · 考核 · 要人", "limit": "不接具体任务"},
     "expert": {"label": "专家 · 做事", "scope": "交付 · 自检", "limit": "不给自己排班"},
 }
 
 app = FastAPI(title="one-company web-gateway", version="2.0.0")
+
+@app.middleware("http")
+async def no_cache(request, call_next):
+    """页面与静态资源一律不缓存，避免改版后浏览器仍吃旧的 app.js。"""
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    return response
 
 
 def _yaml(path: Path) -> dict[str, Any]:
@@ -186,6 +200,7 @@ def _assets_for(expert_id: str) -> dict[str, list[dict[str, Any]]]:
         used_by = [str(x) for x in (asset.get("used_by") or [])]
         item: dict[str, Any] = {
             "id": str(asset["id"]),
+            "name": str(asset.get("name") or asset["id"]),
             "version": str(asset.get("version", "")),
             "scope": [str(x) for x in (asset.get("scope") or [])],
             "tags": [str(x) for x in (asset.get("tags") or [])],
@@ -226,6 +241,19 @@ def _flow_done(project_id: str) -> dict[str, int]:
         return {}
 
 
+def _assessment_summary(project_id: str, expert_id: str) -> dict[str, Any]:
+    """在岗卡上的考核分摘要。算分失败不影响在岗页其余信息。"""
+    try:
+        sc = assessment.score(project_id, expert_id)
+        return {
+            "final": sc["final"],
+            "baseline": sc["baseline"],
+            "source": sc["final_source"],
+        }
+    except Exception:  # noqa: BLE001
+        return {"final": None, "baseline": None, "source": "none"}
+
+
 def _expert_card(expert_id: str, full: bool = True) -> dict[str, Any]:
     path = REPO_ROOT / "06-experts" / expert_id / "expert.md"
     raw = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -240,6 +268,9 @@ def _expert_card(expert_id: str, full: bool = True) -> dict[str, Any]:
         "expertise": list(front.get("expertise") or []),
         "dutyText": _section(raw, "职责"),
         "boundary": _section(raw, "边界"),
+        # 停用不等于离岗：座位、资产归属、历史都留着，只是在岗页默认不显示。
+        "retired": str(front.get("status") or "active") == "retired",
+        "model": str(front.get("model") or ""),
     }
     if full:
         persona = _persona(expert_id)
@@ -463,6 +494,7 @@ def project_staff(project_id: str) -> list[dict[str, Any]]:
                 "kpi": _kpi(expert_id, stats),
                 "assets": _assets_for(expert_id),
                 "flow": {"done": int(flow_done.get(expert_id, 0))},
+                "assessment": _assessment_summary(project_id, expert_id),
             }
             if role == "minister":
                 card["managed"] = len(dept["experts"])
@@ -628,11 +660,57 @@ def project_apply(body: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _expert_display_name(expert_id: str) -> str:
+    """专家的中文显示名（给人读、可改）；id 是英文编号（给系统用）。"""
+    card = REPO_ROOT / "06-experts" / expert_id / "expert.md"
+    if not card.exists():
+        return expert_id
+    raw = card.read_text(encoding="utf-8")
+    if raw.startswith("---"):
+        parts = raw.split("---", 2)
+        if len(parts) >= 3:
+            front = yaml.safe_load(parts[1]) or {}
+            return str(front.get("name") or expert_id)
+    return expert_id
+
+
 @app.get("/api/assets")
 def list_assets() -> list[dict[str, Any]]:
-    """资产池清单：五类资产、版本、归属、引用方。只读。"""
+    """资产池清单：五类资产 + 全部磁盘专家。
+
+    登记过的专家按 registry 出；磁盘上有但未登记的也补进来（registered=false），
+    这样没排班、没登记的专家在资产页一样看得见。name 是中文显示名，给人读。
+    """
     registry = _yaml(REPO_ROOT / "07-assets" / "registry" / "registry.yaml")
-    return list(registry.get("assets", []))
+    assets = list(registry.get("assets", []))
+    registered = {str(a.get("id")) for a in assets if a.get("kind") == "expert"}
+
+    for a in assets:
+        if a.get("kind") == "expert":
+            a["name"] = _expert_display_name(str(a.get("id")))
+            a["registered"] = True
+
+    for card in sorted((REPO_ROOT / "06-experts").glob("*/expert.md")):
+        eid = card.parent.name
+        if eid in registered:
+            continue
+        raw = card.read_text(encoding="utf-8")
+        front: dict[str, Any] = {}
+        if raw.startswith("---"):
+            parts = raw.split("---", 2)
+            if len(parts) >= 3:
+                front = yaml.safe_load(parts[1]) or {}
+        assets.append({
+            "id": eid,
+            "kind": "expert",
+            "name": str(front.get("name") or eid),
+            "version": str(front.get("version") or "—"),
+            "path": f"06-experts/{eid}",
+            "used_by": list(front.get("used_by") or []),
+            "always_on": bool(front.get("always_on")),
+            "registered": False,
+        })
+    return assets
 
 
 @app.post("/api/assets/validate")
@@ -880,6 +958,212 @@ def list_triggers() -> dict[str, Any]:
 async def run_triggers() -> dict[str, Any]:
     """手动跑一次到期检查。总开关关着时只回报，不派单。"""
     return await triggers.run_due(dispatch=_call_expert)
+
+
+@app.get("/api/experts")
+def list_experts() -> list[dict[str, Any]]:
+    """专家名单：id、姓名、状态。新建与资产挂载的下拉用它。"""
+    return expert_edit.experts_index()
+
+
+@app.get("/api/experts/{expert_id}")
+def expert_detail(expert_id: str) -> dict[str, Any]:
+    """一位专家的可编辑字段：姓名、能力、职责/输入/输出/边界、人格。"""
+    try:
+        return expert_edit.load(expert_id)
+    except expert_edit.EditError as exc:
+        raise HTTPException(404, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.patch("/api/experts/{expert_id}")
+def expert_save(expert_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """改卡与人格。低风险写入：免授权编号，但审计逐条记。"""
+    try:
+        return expert_edit.save(expert_id, body, requester=WEB_OPERATOR)
+    except expert_edit.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.post("/api/experts")
+def expert_create(body: dict[str, Any]) -> dict[str, Any]:
+    """新建专家：写卡 + 人格 + 注册表登记。排班仍由项目配置决定。"""
+    try:
+        return expert_edit.create(body, requester=WEB_OPERATOR)
+    except expert_edit.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.post("/api/experts/{expert_id}/status")
+def expert_status(expert_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """停用或恢复。只改卡上的状态，座位与资产归属一律不动。"""
+    try:
+        return expert_edit.set_status(
+            expert_id, str(body.get("status") or ""), requester=WEB_OPERATOR
+        )
+    except expert_edit.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.post("/api/experts/{expert_id}/assets")
+def expert_bind_asset(expert_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """专家抽屉里勾选/摘掉一项资产，改注册表上的 used_by。"""
+    asset_id = str(body.get("asset_id") or "").strip()
+    if not asset_id:
+        raise HTTPException(400, detail={"code": "ASSET_ID_REQUIRED"})
+    try:
+        used_by = expert_edit.bind_asset(
+            expert_id, asset_id, bool(body.get("on", True)), requester=WEB_OPERATOR
+        )
+    except expert_edit.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+    return {"asset_id": asset_id, "used_by": used_by}
+
+
+@app.post("/api/assets/{asset_id}/used_by")
+def asset_set_used_by(asset_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """资产池里直接改归属列表，和抽屉勾选写的是同一处。"""
+    used_by = body.get("used_by")
+    if not isinstance(used_by, list):
+        raise HTTPException(400, detail={"code": "USED_BY_INVALID"})
+    try:
+        clean = expert_edit.set_asset_used_by(
+            asset_id, used_by, requester=WEB_OPERATOR
+        )
+    except expert_edit.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+    return {"asset_id": asset_id, "used_by": clean}
+
+
+
+@app.get("/api/models")
+def models_list() -> dict[str, Any]:
+    """模型注册表：中文名 + 关键参数，供人类选型。不暴露任何凭证。"""
+    return model_admin.list_models()
+
+
+@app.patch("/api/models/{model_id}")
+def model_update(model_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return model_admin.update(model_id, body, requester=WEB_OPERATOR)
+    except model_admin.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.post("/api/models/{model_id}/toggle")
+def model_toggle(model_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return model_admin.toggle(model_id, bool(body.get("enabled")), requester=WEB_OPERATOR)
+    except model_admin.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.post("/api/models/default")
+def model_default(body: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return model_admin.set_default(str(body.get("model_id") or ""), requester=WEB_OPERATOR)
+    except model_admin.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+
+
+@app.post("/api/projects/{project_id}/depts/{dept}/experts")
+def dept_add_expert(project_id: str, dept: str, body: dict[str, Any]) -> dict[str, Any]:
+    """给部门加一个专家座位（部长行下方的「+ 添加专家」入口）。"""
+    expert_id = str(body.get("expert_id") or "").strip()
+    if not expert_id:
+        raise HTTPException(400, detail={"code": "EXPERT_ID_REQUIRED"})
+    try:
+        return staffing_edit.add_expert(project_id, dept, expert_id, requester=WEB_OPERATOR)
+    except staffing_edit.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.delete("/api/projects/{project_id}/depts/{dept}/experts/{expert_id}")
+def dept_remove_expert(project_id: str, dept: str, expert_id: str) -> dict[str, Any]:
+    """从部门摘掉一个专家座位。人和资产都留着，只是不在本部门上岗。"""
+    try:
+        return staffing_edit.remove_expert(project_id, dept, expert_id, requester=WEB_OPERATOR)
+    except staffing_edit.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.get("/api/assessment/config")
+def assessment_config() -> dict[str, Any]:
+    """考核口径：权重、目标、扣分。给人看当前用什么规则算分。"""
+    try:
+        return assessment.load_config()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(500, detail={"code": "ASSESSMENT_CONFIG_ERROR", "message": str(exc)}) from exc
+
+
+@app.get("/api/projects/{project_id}/assessment")
+def assessment_list(project_id: str) -> list[dict[str, Any]]:
+    """项目全员考核分：在岗的部长与专家各一条，按部门顺序。"""
+    if not any(p["id"] == project_id for p in _projects()):
+        raise HTTPException(404, detail={"code": "PROJECT_NOT_FOUND"})
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for dept in _staffing(project_id):
+        ids = ([dept["minister"]] if dept["minister"] else []) + list(dept["experts"])
+        for expert_id in ids:
+            if not expert_id or expert_id in seen:
+                continue
+            seen.add(expert_id)
+            is_minister = expert_id == dept["minister"]
+            try:
+                sc = assessment.score(project_id, expert_id)
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(500, detail={"code": "ASSESSMENT_ERROR", "message": str(exc)}) from exc
+            out.append({
+                "expert": expert_id,
+                "name": _expert_card(expert_id, full=False)["name"],
+                "dept": dept["dept"],
+                "role": "minister" if is_minister else "expert",
+                # 部长管人、不接任务，不参与交付考核；不是 0 分，是不适用。
+                "final": None if is_minister else sc["final"],
+                "baseline": None if is_minister else sc["baseline"],
+                "source": "not_applicable" if is_minister else sc["final_source"],
+            })
+    return out
+
+
+@app.get("/api/projects/{project_id}/assessment/{expert_id}")
+def assessment_detail(project_id: str, expert_id: str) -> dict[str, Any]:
+    """一位专家的分数明细：基线三项、覆盖值、覆盖历史。"""
+    try:
+        return assessment.score(project_id, expert_id, with_history=True)
+    except assessment.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(500, detail={"code": "ASSESSMENT_ERROR", "message": str(exc)}) from exc
+
+
+@app.post("/api/projects/{project_id}/assessment/{expert_id}/override")
+def assessment_override(project_id: str, expert_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """部长手动覆盖自动分。必须给分、理由、署部长名，三条都进审计。"""
+    try:
+        return assessment.override_score(
+            project_id,
+            expert_id,
+            body.get("score"),
+            str(body.get("reason") or ""),
+            str(body.get("by") or ""),
+            requester=WEB_OPERATOR,
+        )
+    except assessment.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.post("/api/projects/{project_id}/assessment/{expert_id}/override/clear")
+def assessment_clear_override(project_id: str, expert_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """撤销覆盖，回到自动基线；撤销本身也留痕。"""
+    try:
+        return assessment.clear_override(
+            project_id, expert_id, str(body.get("by") or ""), requester=WEB_OPERATOR
+        )
+    except assessment.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
 
 
 app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")

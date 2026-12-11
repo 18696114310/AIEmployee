@@ -1,8 +1,13 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// detail 可能是对象（{code,message}）也可能是字符串（405/404 的 "Method Not Allowed"）
+const errText = (d) => typeof d === 'string' ? d : (d?.code || d?.message || '未知');
 const api = (url, options) => fetch(url, options).then((r) => r.json());
 const post = (url, body) => api(url, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+});
+const send = (url, method, body) => api(url, {
+  method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 });
 
 let projectId = null;
@@ -15,10 +20,15 @@ let assetsCache = null;
 let activeFlowId = null;
 let activeFlow = null;
 let flowFilter = 'all';
-let staffFilter = { q: '', role: 'all', status: 'all' };
+let staffFilter = { q: '', role: 'all', status: 'all', retired: false };
+let staffRows = [];
+let staffDeptData = [];
+let staffIds = new Set();
+let staffIdsLoaded = false;
 let assetKind = 'expert';
 let collapsedDepts = new Set();
 let pendingExpert = null;
+let assessmentCache = {};
 
 const DEPT_NAME = { gm: '总经办', general: '综合部', market: '市场部', product: '产品部', rd: '研发部' };
 const KIND_NAME = { expert: '专家', skill: '技能', memory: '记忆', sop: 'SOP', tool: 'tool' };
@@ -26,7 +36,7 @@ const KIND_ICON = { expert: '◈', skill: '◐', memory: '▤', sop: '≡', tool
 const STATUS_TEXT = { busy: '任务中', idle: '空闲', off: '休息' };
 const OPERATOR = 'Owner';
 
-const ICON = { overview: '▦', staff: '♟', flows: '⇄', assets: '◫', gates: '⛭', investigations: '⌕', tasks: '✓', audit: '⛨' };
+const ICON = { overview: '▦', staff: '♟', flows: '⇄', assets: '◫', models: '◈', gates: '⛭', investigations: '⌕', tasks: '✓', audit: '⛨' };
 
 function fmtNum(n) {
   const v = Number(n) || 0;
@@ -61,6 +71,7 @@ function navHtml(busyCount, taskCount) {
       ['staff', '在岗专家', currentProject ? String(sumStaff()) : ''],
       ['flows', '流程台', currentFlowRunning() ? String(currentFlowRunning()) : ''],
       ['assets', '资产库', ''],
+      ['models', '模型', ''],
     ]],
     ['运行', [
       ['gates', '闸门', window.__gateBlocked ? String(window.__gateBlocked) : ''],
@@ -136,6 +147,7 @@ async function renderProject() {
     staff: ['在岗专家', '部长管人、专家做事 · 每人职责、技能与 KPI'],
     flows: ['流程台', '多流程并发 · 人编排，每一步由人派发与推进'],
     assets: ['资产库', '专家 / 技能 / 记忆 / SOP / tool 分层清单'],
+    models: ['模型管理', '中文名与关键参数 · 选默认、启停、给专家分配'],
     gates: ['闸门与触发', '频率、阈值、熔断与触发条件 · 阈值改定义层 yaml 即时生效'],
     investigations: ['调研', 'POST /investigate 产生的结构化结论'],
     tasks: ['任务', '队列任务与状态流转、peer-review 闸门'],
@@ -154,53 +166,120 @@ async function renderProject() {
 async function renderTab() {
   const map = {
     overview: renderOverview, staff: renderStaff, flows: renderFlows, assets: renderAssets,
-    gates: renderGates,
+    models: renderModels, gates: renderGates,
     investigations: renderInvestigations, tasks: renderTasks, audit: renderAudit,
   };
   await (map[currentTab] || renderOverview)();
 }
 
-/* ---------- 概览 ---------- */
+/* ---------- 概览（v2.1 视觉，数据全部真实；仅 .ov-v2 作用域） ---------- */
 async function renderOverview() {
+  const pid = encodeURIComponent(projectId);
   const p = currentProject;
-  const staff = await api(`/api/projects/${encodeURIComponent(projectId)}/staff`);
-  const flows = await api(`/api/projects/${encodeURIComponent(projectId)}/flows`).catch(() => []);
+  const [staff, flows, tasks, gates, investigations] = await Promise.all([
+    api(`/api/projects/${pid}/staff`).catch(() => []),
+    api(`/api/projects/${pid}/flows`).catch(() => []),
+    api(`/api/projects/${pid}/tasks`).catch(() => []),
+    api(`/api/projects/${pid}/gates`).catch(() => ({ experts: [], events: [], counts: {} })),
+    api(`/api/projects/${pid}/investigations`).catch(() => []),
+  ]);
   const members = staff.flatMap((d) => [d.minister, ...d.experts].filter(Boolean));
-  const totalTokens = members.reduce((s, m) => s + (Number(m.kpi.tokens) || 0), 0);
-  const totalCalls = members.reduce((s, m) => s + (Number(m.kpi.calls) || 0), 0);
-  const totalDone = members.reduce((s, m) => s + (Number(m.kpi.delivered) || 0), 0);
+  const num = (v) => Number(v) || 0;
+  const pct = (a, b) => b > 0 ? Math.round((a / b) * 100) : 0;
+  const totalTokens = members.reduce((s, m) => s + num(m.kpi.tokens), 0);
+  const totalCalls = members.reduce((s, m) => s + num(m.kpi.calls), 0);
   const running = flows.filter((f) => f.status === 'in_progress').length;
-  const maxTokens = Math.max(...members.map((m) => Number(m.kpi.tokens) || 0), 1);
-  const allocation = members.map((m) => `<div class="alloc-row">
-    <span>${esc(m.name)} <span class="muted">${m.role === 'minister' ? '部长' : '专家'}</span></span>
-    <div class="alloc-bar"><i class="${m.role}" style="width:${Math.round((Number(m.kpi.tokens) || 0) / maxTokens * 100)}%"></i></div>
-    <span class="alloc-val">${fmtNum(m.kpi.tokens)}</span></div>`).join('');
-  const depts = (p.staffing || []).map((d) => `<div class="row"><span class="grow">${esc(DEPT_NAME[d.dept] || d.dept)}</span><span class="muted">部长 ${esc(d.minister || '未配置')} · 专家 ${(d.experts || []).length}</span></div>`).join('');
-  const lanes = flows.map((f) => {
-    const st = f.status === 'done' ? 'done' : 'wait';
-    const stepCls = f.status === 'done' ? 'done' : 'wait';
-    return `<div class="flow-lane">
-      <span class="lane-id">${esc(f.run_id)}</span>
-      <span class="lane-sop">${esc(f.sop_id || '')}</span>
-      <span class="lane-bar"><i class="${st}" style="width:${f.status === 'done' ? 100 : Math.max(12, Number(f.current_step || 1) * 30)}%"></i></span>
-      <span class="lane-step">${f.status === 'done' ? '已结案' : `步骤 ${f.current_step || 1}`}</span>
-      <span class="lane-owner"><span class="tag ${f.status === 'done' ? 'done' : 'ready'}">${f.status === 'done' ? '完成' : '进行中'}</span></span>
-    </div>`;
-  }).join('');
+  const reviewPending = tasks.filter((t) => t.status === 'review_pending').length;
+  const blocked = tasks.filter((t) => t.status === 'blocked').length;
+  const doneTasks = tasks.filter((t) => t.status === 'completed').length;
+  const gc = gates.counts || {};
+  const breaker = num(gc.breaker), soft = num(gc.soft), gateBlocked = num(gc.blocked);
+
+  // 焦点区：三类真实例外，从 tasks / gates 聚合
+  const focus = [
+    ['待裁决任务 · major', `${reviewPending} 项 peer-review 等你裁决`, reviewPending, 'fi-rose'],
+    ['阻塞任务 · critical', `${blocked} 项任务被阻塞待处理`, blocked, 'fi-amber'],
+    ['闸门拦截 / 熔断', `累计 ${gateBlocked} 次拦截 · ${breaker} 位熔断`, gateBlocked + breaker, 'fi-violet'],
+  ].map(([k, d, v, cls]) => `<div class="focus-item ${cls}"><span class="fi-body"><span class="fi-k">${k}</span><span class="fi-d">${esc(d)}</span></span><b class="fi-v num">${v}</b></div>`).join('');
+  const focusCount = reviewPending + blocked + gateBlocked + breaker;
+
+  // 6 张 KPI：只用真实可算指标；无数据源的显示「—」而非编造
+  const kpiData = [
+    ['在岗专家', p.summary.staff, '位', '按在岗卡统计', 'c1', '♟'],
+    ['运行中任务', running, '个', 'flows 实时', 'c2', '⇄'],
+    ['Token 消耗', fmtNum(totalTokens), '', 'KPI 聚合', 'c4', '◈'],
+    ['待处理变数', reviewPending + blocked, '项', 'review + blocked', 'c3', '⚑'],
+    ['待审闸门', reviewPending, '项', '需你裁决', 'c5', '⛭'],
+    ['任务达成率', tasks.length ? pct(doneTasks, tasks.length) : '—', tasks.length ? '%' : '', '已完成 / 总任务', 'c6', '✓'],
+  ];
+  const kpis = kpiData.map(([lab, val, unit, foot, cls, icon], i) => `<div class="kpi"><div class="top"><span class="lab">${lab}</span><span class="ki ${cls}">${icon}</span></div>
+    <div class="val num">${val}${unit ? `<small>${unit}</small>` : ''}</div><div class="foot">${foot}</div></div>`).join('');
+
+  // 健康度：4 个真实可算维度，综合评分取均值
+  const hRow = (name, a, b, color) => `<div class="hrow"><span class="hname">${name}</span><span class="hbar"><i style="width:${pct(a, b)}%;background:${color}"></i></span><span class="hval num">${pct(a, b)}</span></div>`;
+  const dims = [
+    hRow('任务达成', doneTasks, tasks.length, 'var(--accent)'),
+    hRow('闸门正常', members.length - breaker - soft, members.length, 'var(--info)'),
+    hRow('在岗就绪', members.length - p.summary.busy, members.length, 'var(--purple)'),
+    hRow('调用活跃', members.filter((m) => num(m.kpi.calls) > 0).length, members.length, 'var(--success)'),
+  ].join('');
+  const score = members.length && tasks.length ? Math.round([
+    pct(doneTasks, tasks.length), pct(members.length - breaker - soft, members.length),
+    pct(members.length - p.summary.busy, members.length), pct(members.filter((m) => num(m.kpi.calls) > 0).length, members.length),
+  ].reduce((a, b) => a + b, 0) / 4) : null;
+  const gaugeOffset = score == null ? 301.6 : Math.round(301.6 * (1 - score / 100) * 10) / 10;
+
+  // 变数结论：真实调研记录；无则空态
+  const findings = investigations.slice(0, 3).map((r) => {
+    const ok = r.status === 'ok';
+    return `<div class="finding"><span class="fm" style="background:${ok ? 'var(--success-bg)' : 'var(--warning-bg)'};color:${ok ? 'var(--success)' : 'var(--warning)'}">${ok ? '✓' : '!'}</span><div class="fb">
+      <div class="ft">${esc(r.expert || r.run_id)} <span class="sev ${ok ? 'minor' : 'major'}">${esc(r.status || '—')}</span></div>
+      <p>${esc(r.conclusion || '（无结论）')}</p>
+      <div class="meta"><span>${esc(r.run_id)}</span><span>置信度 ${r.confidence == null ? '—' : Number(r.confidence).toFixed(2)}</span><span>${esc(String(r.created_at || '').slice(5, 16).replace('T', ' '))}</span></div></div></div>`;
+  }).join('') || '<p class="empty-line">暂无调研结论。自动化系统通过 POST /investigate 调用后会出现在这里。</p>';
+
+  // 并发流程：真实 flows
+  const lanes = flows.slice(0, 5).map((f) => {
+    const done = f.status === 'done';
+    const step = num(f.current_step);
+    return `<div class="lane"><span class="lid">${esc(f.run_id)}</span><div class="lmain"><div class="lt"><b>${esc(f.title || f.sop_id || f.run_id)}</b><span class="num">${done ? '已结案' : `步骤 ${step}`}</span></div>
+      <div class="track"><i style="width:${done ? 100 : Math.max(12, step * 30)}%;background:${done ? 'var(--success)' : 'var(--warning)'}"></i></div></div><span class="lwho">${esc(f.operator || (done ? '完成' : '进行中'))}</span></div>`;
+  }).join('') || '<p class="empty-line">还没有流程。到「流程台」建一条。</p>';
+
+  // Token 分配：真实 members，Top4 + 其余合并
+  const sorted = [...members].sort((a, b) => num(b.kpi.tokens) - num(a.kpi.tokens));
+  const top = sorted.slice(0, 4), rest = sorted.slice(4);
+  const maxT = Math.max(num(top[0] && top[0].kpi.tokens), 1);
+  const colors = ['var(--accent)', 'var(--info)', 'var(--purple)', 'var(--success)'];
+  let allocation = top.map((m, i) => `<div class="alloc-row"><span class="an">${esc(m.name)}</span><span class="abar"><i style="width:${Math.round(num(m.kpi.tokens) / maxT * 100)}%;background:${colors[i]}"></i></span><span class="av num">${fmtNum(m.kpi.tokens)}</span></div>`).join('');
+  if (rest.length) {
+    const restSum = rest.reduce((s, m) => s + num(m.kpi.tokens), 0);
+    allocation += `<div class="alloc-row"><span class="an">其余 ${rest.length} 位</span><span class="abar"><i style="width:${Math.round(restSum / maxT * 100)}%;background:var(--faint-fg)"></i></span><span class="av num">${fmtNum(restSum)}</span></div>`;
+  }
+
   $('tab-body').innerHTML = `
-    <div class="stats">
-      ${statCard('token 使用量', fmtNum(totalTokens), 'tokens', 'accent-b', '◈')}
-      ${statCard('累计调用', totalCalls, '次', 'info-b', '↻')}
-      ${statCard('运行中流程', running, '条', 'purple-b', '⇄')}
-      ${statCard('在任务', p.summary.busy, '人', 'warn-b', '◷')}
-      ${statCard('专家 / 部长', p.summary.staff, '位', '', '♟')}
-      ${statCard('累计交付', totalDone, '件', 'success-b', '✓')}
-    </div>
-    <div class="card"><div class="card-head"><h2>运行中的流程</h2><span class="hint">并发视图 · 点击「流程台」逐条推进</span></div>
-      ${lanes || '<p class="empty-line">还没有流程。到「流程台」选一份 SOP 建一条。</p>'}</div>
-    <div class="card"><div class="card-head"><h2>token 使用分布</h2><span class="hint">按人</span></div>${allocation || '<p class="empty-line">暂无数据</p>'}</div>
-    <div class="card"><div class="card-head"><h2>两级管理职责</h2><span class="hint">编制约束</span></div>${dutyCard()}</div>
-    <div class="card"><div class="card-head"><h2>部门编制</h2><span class="hint">共 ${p.summary.departments} 个部门</span></div>${depts || '<p class="empty-line">没有在岗卡</p>'}</div>`;
+    <div class="ov-v2">
+      <div class="focus">
+        <div class="focus-hd"><span class="focus-icon">⚑</span><b>需你处理</b><span class="fh-sub">${focusCount} 项 · AI 只在例外处升级给你</span></div>
+        <div class="focus-items">${focus}</div>
+      </div>
+      <div class="kpis">${kpis}</div>
+      <div class="grid-a">
+        <div class="card"><div class="card-h"><h3>运行健康度</h3><span class="sub">4 项真实指标</span></div><div class="card-b">
+          <div class="health"><div class="gauge"><svg width="118" height="118" viewBox="0 0 118 118">
+            <circle cx="59" cy="59" r="48" fill="none" stroke="var(--secondary)" stroke-width="10"/>
+            <circle cx="59" cy="59" r="48" fill="none" stroke="var(--info)" stroke-width="10" stroke-linecap="round"
+              stroke-dasharray="301.6" stroke-dashoffset="${gaugeOffset}" transform="rotate(-90 59 59)"/></svg>
+            <div class="gv"><b>${score == null ? '—' : score}</b><span>综合评分</span></div></div>
+            <div class="hlist">${dims}</div></div>
+        </div></div>
+        <div class="card"><div class="card-h"><h3>最近变数与结论</h3><a class="link">查看全部 →</a></div><div class="card-b">${findings}</div></div>
+      </div>
+      <div class="grid-b">
+        <div class="card"><div class="card-h"><h3>并发流程</h3><span class="sub">${running} 条在途</span></div><div class="card-b">${lanes}</div></div>
+        <div class="card"><div class="card-h"><h3>Token 分配</h3><span class="sub">按专家 · 累计 ${fmtNum(totalTokens)}</span></div><div class="card-b">${allocation || '<p class="empty-line">暂无数据</p>'}</div></div>
+      </div>
+    </div>`;
 }
 
 /* ---------- 闸门与触发 ---------- */
@@ -503,9 +582,9 @@ function ministerRow(b) {
   const n = assetCounts(b);
   const flowDone = (b.flow && b.flow.done) || 0;
   const also = (b.also_dept || []).map((d) => DEPT_NAME[d] || d).join('、');
-  return `<button class="minist" data-expert="${esc(b.id)}" data-dept="${esc(b.dept)}">
+  return `<button class="minist ${b.retired ? 'retired' : ''}" data-expert="${esc(b.id)}" data-dept="${esc(b.dept)}">
     <div class="minist-who">
-      <div class="minist-name"><span class="tag role-minister">部长</span><b>${esc(b.name)}</b></div>
+      <div class="minist-name"><span class="tag role-minister">部长</span><b>${esc(b.name)}</b>${b.retired ? '<span class="tag off">已停用</span>' : ''}</div>
       <p class="minist-sub">${esc(DEPT_NAME[b.dept] || b.dept)}负责人 · 不接具体调研${also ? ` · 兼管 ${esc(also)}` : ''}</p>
     </div>
     <div class="minist-duty">
@@ -526,24 +605,42 @@ function expertCard(b) {
   const tags = (b.expertise || []).slice(0, 2);
   const rest = (b.expertise || []).length - tags.length;
   const now = b.current ? `<div class="mc-now">正在处理 ${esc(b.current.title)}</div>` : '';
-  return `<button class="mcard" data-expert="${esc(b.id)}" data-dept="${esc(b.dept)}">
-    <div class="mc-top"><b>${esc(b.name)}</b><span class="tag ${b.status}">${STATUS_TEXT[b.status] || b.status}</span></div>
+  const stateTag = b.retired
+    ? '<span class="tag off">已停用</span>'
+    : `<span class="tag ${b.status}">${STATUS_TEXT[b.status] || b.status}</span>`;
+  return `<button class="mcard ${b.retired ? 'retired' : ''}" data-expert="${esc(b.id)}" data-dept="${esc(b.dept)}">
+    <div class="mc-top"><b>${esc(b.name)}</b>${stateTag}</div>
     <p class="mc-role">${esc(dutyLabel(b))} · ${esc(DEPT_NAME[b.dept] || b.dept)}</p>
     <div class="mc-tags">${tags.map((s) => `<span class="skill">${esc(s)}</span>`).join('')}${rest > 0 ? `<span class="mc-more">+${rest}</span>` : ''}</div>
     <div class="mc-kpi">
       <span><i>交付</i><b>${b.kpi.delivered}</b></span>
       <span><i>调用</i><b>${b.kpi.calls}</b></span>
       <span><i>token</i><b>${fmtNum(b.kpi.tokens)}</b></span>
+      <span><i>考核</i><b class="mc-score">${b.assessment && b.assessment.final != null ? Number(b.assessment.final).toFixed(0) : '—'}</b></span>
     </div>
     ${now}
     <div class="mc-assets">${assetLine(n) || '未挂资产'}</div>
   </button>`;
 }
 
-function assetItem(x, extra) {
+function assetItem(x) {
   const via = x.via === 'owner' ? '归属' : `参与第 ${x.step} 步`;
   const shared = (x.shared || 0) > 1 ? ` · ${x.shared} 人共用` : '';
-  return `<li class="dr-item"><span class="dr-id">${esc(x.id)}</span><span class="dr-via">${esc(via + shared)}${extra ? esc(extra) : ''}</span></li>`;
+  const remove = x.via === 'owner'
+    ? `<button class="dr-x" data-unbind="${esc(x.id)}" title="从这位专家名下移除">×</button>`
+    : '';
+  const title = x.name || x.id;
+  const sub = x.name && x.name !== x.id ? `<span class="dr-subid">${esc(x.id)}</span>` : '';
+  return `<li class="dr-item"><span class="dr-id">${esc(title)}</span>${sub}<span class="dr-via">${esc(via + shared)}</span>${remove}</li>`;
+}
+
+function assetPicker(kind, attached) {
+  const pool = (assetsCache || []).filter((a) => a.kind === kind && !attached.has(a.id));
+  if (!pool.length) return '';
+  return `<select class="dr-pick" data-pick="${kind}">
+    <option value="">+ 添加${esc(KIND_NAME[kind] || kind)}</option>
+    ${pool.map((a) => `<option value="${esc(a.id)}">${esc(a.name || a.id)}${a.name && a.name !== a.id ? ' · ' + esc(a.id) : ''}</option>`).join('')}
+  </select>`;
 }
 
 function drSection(title, count, body) {
@@ -566,26 +663,150 @@ function staffDetailHtml(b) {
     : '<p class="dr-text muted">未配置 persona.md</p>';
   const personaTitle = b.persona && b.persona.always_on ? '人格 · 常驻' : '人格';
 
+  const attached = (kind) => new Set((a[kind] || []).map((x) => x.id));
+  // 始终渲染一个可定位的空列表，挂资产后能就地追加，不用重绘整个抽屉。
+  const list = (kind, rows) => `<ul class="dr-list" data-list="${kind}">${rows || (a[kind] || []).map((x) => assetItem(x)).join('')}</ul>`;
+
   const skills = `<div class="dr-tags">${(b.expertise || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('') || '<span class="muted">无能力标签</span>'}</div>`
-    + ((a.skill || []).length ? `<ul class="dr-list">${(a.skill || []).map((x) => assetItem(x)).join('')}</ul>` : '');
+    + list('skill') + assetPicker('skill', attached('skill'));
 
   const mem = (a.memory || []).map((x) => {
     const scope = (x.scope || []).length ? `项目级 ${(x.scope || []).join(' / ')}` : '专家私有';
-    return `<li class="dr-item"><span class="dr-id">${esc(x.id)}</span><span class="dr-via">${esc(scope)} · ${x.shared || 1} 人共用</span></li>`;
+    const remove = x.via === 'owner' ? `<button class="dr-x" data-unbind="${esc(x.id)}" title="摘掉这份记忆">×</button>` : '';
+    return `<li class="dr-item"><span class="dr-id">${esc(x.id)}</span><span class="dr-via">${esc(scope)} · ${x.shared || 1} 人共用</span>${remove}</li>`;
   }).join('');
+
+  const ops = `<div class="dr-ops">
+      <button class="btn" data-edit="${esc(b.id)}">编辑资料</button>
+      ${b.retired
+        ? `<button class="btn" data-status="${esc(b.id)}" data-to="active">恢复上岗</button>`
+        : `<button class="btn danger" data-status="${esc(b.id)}" data-to="retired">停用</button>`}
+    </div>`;
 
   return `<div class="dr-top">
       <p class="dr-meta">${esc(b.id)} · ${esc(dutyLabel(b))} · ${esc(DEPT_NAME[b.dept] || b.dept)}</p>
-      <span class="tag ${b.status}">${STATUS_TEXT[b.status] || b.status}</span>
+      <span class="tag ${b.retired ? 'off' : b.status}">${b.retired ? '已停用' : (STATUS_TEXT[b.status] || b.status)}</span>
     </div>
+    ${b.model ? `<p class="dr-model">使用模型：<b>${esc(b.model)}</b></p>` : ''}
+    ${ops}
     <div class="dr-kpi">${kpi}</div>
+    ${b.role === 'minister'
+      ? drSection('考核分', '', '<p class="dr-text muted">部长负责管人，不接具体任务，不参与交付考核。</p>')
+      : drSection('考核分', '', '<div data-assessment><p class="dr-text muted">正在读取考核分…</p></div>')}
     ${drSection('工作内容', '', `<p class="dr-text">${esc(b.dutyText || '未填写')}</p>`)}
     ${drSection(personaTitle, b.persona ? 1 : 0, persona)}
     ${drSection('技能', (b.expertise || []).length + (a.skill || []).length, skills)}
-    ${drSection('SOP', (a.sop || []).length, (a.sop || []).length ? `<ul class="dr-list">${(a.sop || []).map((x) => assetItem(x)).join('')}</ul>` : '')}
-    ${drSection('记忆', (a.memory || []).length, mem ? `<ul class="dr-list">${mem}</ul>` : '')}
-    ${drSection('tool', (a.tool || []).length, (a.tool || []).length ? `<ul class="dr-list">${(a.tool || []).map((x) => assetItem(x)).join('')}</ul>` : '')}
+    ${drSection('SOP', (a.sop || []).length, list('sop') + assetPicker('sop', attached('sop')))}
+    ${drSection('记忆', (a.memory || []).length, list('memory', mem) + assetPicker('memory', attached('memory')))}
+    ${drSection('tool', (a.tool || []).length, list('tool') + assetPicker('tool', attached('tool')))}
     ${b.boundary ? `<section class="dr-sec dr-boundary"><h4>边界</h4><p class="dr-text">${esc(b.boundary)}</p></section>` : ''}`;
+}
+
+async function loadAssessment(expertId, force = false) {
+  const key = `${projectId}:${expertId}`;
+  if (!force && assessmentCache[key]) return assessmentCache[key];
+  const d = await api(`/api/projects/${encodeURIComponent(projectId)}/assessment/${encodeURIComponent(expertId)}`);
+  if (!d.detail) assessmentCache[key] = d;
+  return d;
+}
+
+function ministerOptions() {
+  const seen = new Set();
+  return staffRows.filter((x) => {
+    if (x.role !== 'minister' || seen.has(x.id)) return false;
+    seen.add(x.id);
+    return true;
+  }).map((x) => `<option value="${esc(x.id)}">${esc(x.name)} · ${esc(x.id)}</option>`).join('');
+}
+
+function fmtScore(v) { return v == null ? '未采集' : Number(v).toFixed(1); }
+
+function assessmentHtml(a, b) {
+  const bars = (a.components || []).map((c) => `
+    <div class="as-row">
+      <span class="as-label">${esc(c.label)}</span>
+      <span class="as-bar"><i style="width:${c.score == null ? 0 : Number(c.score)}%"></i></span>
+      <b class="as-num">${fmtScore(c.score)}</b>
+      <span class="as-detail">${esc(c.detail)}</span>
+    </div>`).join('');
+  const ov = a.override
+    ? `<p class="as-note">部长 ${esc(a.override.by)} · ${esc(a.override.at)} 覆盖为 <b>${fmtScore(a.override.score)}</b> 分：${esc(a.override.reason)}</p>`
+    : '';
+  const hist = (a.history || []).length
+    ? `<details class="as-history"><summary>覆盖历史 ${a.history.length} 条</summary>${a.history.map((h) => `<p>${esc(h.at)} · ${esc(h.by)} → ${fmtScore(h.score)} · ${esc(h.reason || '')}</p>`).join('')}</details>`
+    : '';
+  return `<div class="as-box">
+    <div class="as-head">
+      <div class="as-final"><b>${fmtScore(a.final)}</b><span>分 · ${a.final_source === 'override' ? '部长覆盖' : (a.final_source === 'baseline' ? '自动基线' : '暂无数据')}</span></div>
+      <span class="as-base">自动基线 ${fmtScore(a.baseline)}</span>
+    </div>
+    <div class="as-bars">${bars}</div>
+    ${ov}${hist}
+    <div class="dr-ops"><button class="btn" data-as-edit>部长覆盖</button>${a.override ? '<button class="btn" data-as-clear>撤销覆盖</button>' : ''}</div>
+  </div>`;
+}
+
+function syncScoreOnCard(b, fresh) {
+  const el = document.querySelector(`.mcard[data-expert="${CSS.escape(b.id)}"][data-dept="${CSS.escape(b.dept)}"] .mc-score`);
+  if (el) el.textContent = fresh.final == null ? '—' : Number(fresh.final).toFixed(0);
+}
+
+function refreshAssessmentBlock(b, fresh) {
+  const host = $('drawer-body').querySelector('[data-assessment]');
+  if (!host) return;
+  host.innerHTML = assessmentHtml(fresh, b);
+  bindAssessment(b, fresh);
+}
+
+function bindAssessment(b, a) {
+  const box = $('drawer-body').querySelector('.as-box');
+  if (!box) return;
+  const edit = box.querySelector('[data-as-edit]');
+  if (edit) edit.addEventListener('click', () => openAssessmentOverride(b, a));
+  const clear = box.querySelector('[data-as-clear]');
+  if (clear) clear.addEventListener('click', () => {
+    const opts = ministerOptions();
+    if (!opts) { $('drawer-error').textContent = '本项目没有在岗部长，无法撤销覆盖'; return; }
+    showModal(`撤销覆盖 · ${b.name}`, `
+      <p class="hint">撤销后回到自动基线 <b>${esc(fmtScore(a.baseline))}</b> 分，撤销动作也会留痕。</p>
+      <label>由哪位部长操作<select id="as-by">${opts}</select></label>
+      <div class="modal-actions"><button class="btn" data-close>取消</button><button class="btn danger" id="as-clear-ok">确认撤销</button></div>
+    `);
+    $('as-clear-ok').addEventListener('click', async () => {
+      $('as-clear-ok').disabled = true;
+      const res = await send(`/api/projects/${encodeURIComponent(projectId)}/assessment/${encodeURIComponent(b.id)}/override/clear`, 'POST', { by: $('as-by').value });
+      $('as-clear-ok').disabled = false;
+      if (res.detail) { $('drawer-error').textContent = `撤销失败：${errText(res.detail)}`; return; }
+      hideModal();
+      b.assessment = { final: res.final, baseline: res.baseline, source: res.final_source };
+      refreshAssessmentBlock(b, res);
+      syncScoreOnCard(b, res);
+    });
+  });
+}
+
+function openAssessmentOverride(b, a) {
+  const opts = ministerOptions();
+  if (!opts) { $('drawer-error').textContent = '本项目没有在岗部长，无法覆盖'; return; }
+  showModal(`部长覆盖 · ${b.name}`, `
+    <p class="hint">自动基线 <b>${esc(fmtScore(a.baseline))}</b> 分。分数、理由、操作人都会写进审计，随时可撤销。</p>
+    <label>最终分数（0-100）<input id="as-score" type="number" min="0" max="100" step="0.1" value="${a.final == null ? '' : Number(a.final).toFixed(1)}"></label>
+    <label>覆盖理由（必填）<textarea id="as-reason" rows="3" placeholder="例：本月多次顶住催办，判断质量高"></textarea></label>
+    <label>由哪位部长操作<select id="as-by">${opts}</select></label>
+    <div class="modal-actions"><button class="btn" data-close>取消</button><button class="btn" id="as-ok">确认覆盖</button></div>
+  `);
+  $('as-ok').addEventListener('click', async () => {
+    $('as-ok').disabled = true;
+    const res = await post(`/api/projects/${encodeURIComponent(projectId)}/assessment/${encodeURIComponent(b.id)}/override`, {
+      score: Number($('as-score').value), reason: $('as-reason').value, by: $('as-by').value,
+    });
+    $('as-ok').disabled = false;
+    if (res.detail) { $('drawer-error').textContent = `覆盖失败：${errText(res.detail)}`; return; }
+    hideModal();
+    b.assessment = { final: res.final, baseline: res.baseline, source: res.final_source };
+    refreshAssessmentBlock(b, res);
+    syncScoreOnCard(b, res);
+  });
 }
 
 function showStaffDrawer(b) {
@@ -594,6 +815,207 @@ function showStaffDrawer(b) {
   $('drawer').hidden = false;
   document.body.classList.add('drawer-open');
   $('drawer-body').scrollTop = 0;
+  bindStaffDrawer(b);
+  if (b.role !== 'minister') {
+    loadAssessment(b.id).then((a) => {
+      if ($('drawer').hidden || !a || a.detail) return;
+      refreshAssessmentBlock(b, a);
+    });
+  }
+}
+
+function bumpCount(el, delta) {
+  const section = el.closest('.dr-sec');
+  const n = section && section.querySelector('.dr-n');
+  if (n) n.textContent = Math.max(0, (parseInt(n.textContent, 10) || 0) + delta);
+}
+
+async function unbindAsset(b, el) {
+  el.disabled = true;
+  const res = await send(`/api/experts/${encodeURIComponent(b.id)}/assets`, 'POST', { asset_id: el.dataset.unbind, on: false });
+  el.disabled = false;
+  if (res.detail) { $('drawer-error').textContent = `移除失败：${errText(res.detail)}`; return; }
+  // 就地移除这一行，下拉里恢复这个选项
+  const kind = el.closest('.dr-sec').querySelector('[data-pick]')?.dataset.pick
+    || (el.dataset.listKind || inferAssetKind(el.dataset.unbind));
+  const row = el.closest('.dr-item');
+  if (row) row.remove();
+  bumpCount(el, -1);
+  const assetId = el.dataset.unbind;
+  if (assetsCache) { const a = assetsCache.find((x) => x.id === assetId); if (a) a.used_by = (a.used_by || []).filter((x) => x !== b.id); }
+  // 恢复下拉选项（若该分区下拉还在）
+  const picker = $('drawer-body').querySelector(`[data-pick="${kind}"]`);
+  if (picker && !picker.querySelector(`option[value="${CSS.escape(assetId)}"]`)) {
+    const asset = (assetsCache || []).find((x) => x.id === assetId);
+    const label = asset ? (asset.name || asset.id) + (asset.name && asset.name !== asset.id ? ' · ' + asset.id : '') : assetId;
+    const opt = document.createElement('option');
+    opt.value = assetId; opt.textContent = label;
+    picker.appendChild(opt);
+    picker.hidden = false;
+  }
+}
+
+function inferAssetKind(assetId) {
+  const a = (assetsCache || []).find((x) => x.id === assetId);
+  return a ? a.kind : 'skill';
+}
+
+function bindStaffDrawer(b) {
+  const body = $('drawer-body');
+  $('drawer-error').textContent = '';
+  body.querySelectorAll('[data-edit]').forEach((el) => el.addEventListener('click', () => openExpertEdit(el.dataset.edit)));
+  body.querySelectorAll('[data-status]').forEach((el) => el.addEventListener('click', async () => {
+    const to = el.dataset.to;
+    if (to === 'retired' && !window.confirm(`停用 ${b.name}？文件与历史都保留，随时可以恢复。`)) return;
+    el.disabled = true;
+    const res = await send(`/api/experts/${encodeURIComponent(el.dataset.status)}/status`, 'POST', { status: to });
+    if (res.detail) { el.disabled = false; return; }
+    if (to === 'retired') staffFilter.retired = true;
+    await renderStaff();
+    const row = staffRows.find((x) => x.id === b.id);
+    if (row) showStaffDrawer(row); else hideStaffDrawer();
+  }));
+  body.querySelectorAll('[data-unbind]').forEach((el) => el.addEventListener('click', () => unbindAsset(b, el)));
+  body.querySelectorAll('[data-pick]').forEach((el) => el.addEventListener('change', async () => {
+    const assetId = el.value;
+    if (!assetId) return;
+    const kind = el.dataset.pick;
+    el.disabled = true;
+    const res = await send(`/api/experts/${encodeURIComponent(b.id)}/assets`, 'POST', { asset_id: assetId, on: true });
+    el.disabled = false;
+    if (res.detail) { $('drawer-error').textContent = `添加失败：${errText(res.detail)}`; el.value = ''; return; }
+    // 就地更新：移除已选的下拉项、往列表追加一行、计数 +1，抽屉不重绘，可连续挂下一份。
+    const opt = el.querySelector(`option[value="${CSS.escape(assetId)}"]`);
+    const name = opt ? opt.textContent.split(' · ')[0] : assetId;
+    if (opt) opt.remove();
+    el.value = '';
+    const ul = body.querySelector(`[data-list="${kind}"]`);
+    if (ul) {
+      const li = document.createElement('li');
+      li.className = 'dr-item';
+      const idSpan = document.createElement('span');
+      idSpan.className = 'dr-id';
+      idSpan.textContent = name;
+      const viaSpan = document.createElement('span');
+      viaSpan.className = 'dr-via';
+      viaSpan.textContent = '归属';
+      const del = document.createElement('button');
+      del.className = 'dr-x';
+      del.dataset.unbind = assetId;
+      del.title = '从这位专家名下移除';
+      del.textContent = '×';
+      del.addEventListener('click', () => unbindAsset(b, del));
+      li.append(idSpan, viaSpan, del);
+      ul.appendChild(li);
+    }
+    bumpCount(el, 1);
+    // 同步缓存，避免下次重绘时这张卡还是旧的
+    if (assetsCache) { const a = assetsCache.find((x) => x.id === assetId); if (a && !a.used_by.includes(b.id)) a.used_by.push(b.id); }
+    if (!el.querySelector('option[value]:not([value=""])')) el.remove();
+  }));
+}
+
+async function openExpertEdit(id) {
+  const d = await api(`/api/experts/${encodeURIComponent(id)}`);
+  if (d.detail) return;
+  const models = await api('/api/models');
+  const modelOpts = (models.models || []).filter((m) => m.enabled).map((m) =>
+    `<option value="${esc(m.id)}" ${d.model === m.id ? 'selected' : ''}>${esc(m.name)} · ${esc(m.id)}</option>`).join('');
+  const sec = d.sections || {};
+  const persona = d.persona || {};
+  showModal(`编辑 · ${d.name}`, `
+    <div class="form-grid">
+      <label>姓名<input id="ex-name" value="${esc(d.name)}"></label>
+      <label>使用模型<select id="ex-model"><option value="" ${d.model ? '' : 'selected'}>系统默认</option>${modelOpts}</select></label>
+    </div>
+    <label class="field-top">能力标签（逗号分隔）<input id="ex-tags" value="${esc((d.expertise || []).join(', '))}"></label>
+    </div>
+    <label class="field-top">职责（干什么）<textarea id="ex-duty" rows="3">${esc(sec['职责'] || '')}</textarea></label>
+    <label class="field-top">边界（不干什么）<textarea id="ex-bound" rows="3">${esc(sec['边界'] || '')}</textarea></label>
+    <label class="field-top">人格（怎么说话、怎么判断）<textarea id="ex-persona" rows="5">${esc(persona.body || '')}</textarea></label>
+    <label class="check"><input type="checkbox" id="ex-always" ${persona.always_on ? 'checked' : ''}> 常驻注入（每次调用都带上）</label>
+    <p class="hint">保存后立刻影响下一次派单。输入/输出两段不在表单里，保持原样。</p>
+    <div class="modal-actions"><button id="ex-save" class="btn primary">保存</button><button data-close class="btn">取消</button></div>
+    <div id="ex-result"></div>`);
+  $('ex-save').addEventListener('click', async () => {
+    const payload = {
+      name: $('ex-name').value.trim(),
+      model: $('ex-model').value,
+      expertise: $('ex-tags').value,
+      sections: { 职责: $('ex-duty').value, 边界: $('ex-bound').value },
+      persona: { body: $('ex-persona').value, always_on: $('ex-always').checked },
+    };
+    if (!payload.name) { $('ex-result').innerHTML = '<p class="danger-text">姓名必填</p>'; return; }
+    $('ex-save').disabled = true;
+    const res = await send(`/api/experts/${encodeURIComponent(id)}`, 'PATCH', payload);
+    $('ex-save').disabled = false;
+    if (res.detail) { $('ex-result').innerHTML = `<p class="danger-text">保存失败：${esc(errText(res.detail))}</p>`; return; }
+    hideModal();
+    await renderStaff();
+    const row = staffRows.find((x) => x.id === id);
+    if (row) showStaffDrawer(row);
+  });
+}
+
+async function openAddExpert(dept) {
+  const all = await api('/api/experts');
+  const d = staffDeptData.find((x) => x.dept === dept);
+  const taken = new Set([...(d?.minister ? [d.minister.id] : []), ...(d?.experts || []).map((e) => e.id)]);
+  const pool = (all || []).filter((x) => !taken.has(x.id));
+  showModal(`添加专家 · ${DEPT_NAME[dept] || dept}`, `
+    <p class="hint">从已登记的专家里选一位加入本部门，上岗后归部长管理。</p>
+    <label class="field-top">选择专家
+      <select id="ae-expert">
+        ${pool.length ? pool.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}（${esc(x.id)}）</option>`).join('') : '<option value="">无可添加专家</option>'}
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" id="ae-create-new"> 名单里没有？去新建一位</label>
+    <div class="modal-actions"><button id="ae-save" class="btn primary" ${pool.length ? '' : 'disabled'}>加入部门</button><button data-close class="btn">取消</button></div>
+    <div id="ae-result"></div>`);
+  $('ae-create-new').addEventListener('change', (e) => {
+    if (e.target.checked) { hideModal(); openNewExpert(); }
+  });
+  $('ae-save').addEventListener('click', async () => {
+    const expertId = $('ae-expert').value;
+    if (!expertId) return;
+    $('ae-save').disabled = true;
+    const res = await send(`/api/projects/${encodeURIComponent(projectId)}/depts/${encodeURIComponent(dept)}/experts`, 'POST', { expert_id: expertId });
+    $('ae-save').disabled = false;
+    if (res.detail) { $('ae-result').innerHTML = `<p class="danger-text">添加失败：${esc(errText(res.detail))}</p>`; return; }
+    hideModal();
+    await renderStaff();
+  });
+}
+
+function openNewExpert() {
+  showModal('新建专家', `
+    <div class="form-grid">
+      <label>专家 ID（小写字母/数字/连字符，落盘后不可改）<input id="nx-id" placeholder="例如 data-auditor"></label>
+      <label>姓名<input id="nx-name" placeholder="例如 数据审计"></label>
+    </div>
+    <label class="field-top">能力标签（逗号分隔）<input id="nx-tags" placeholder="对账, 异常定位"></label>
+    <label class="field-top">职责<textarea id="nx-duty" rows="3" placeholder="他负责判断什么"></textarea></label>
+    <label class="field-top">边界<textarea id="nx-bound" rows="2" placeholder="他不能做什么"></textarea></label>
+    <label class="field-top">人格<textarea id="nx-persona" rows="4" placeholder="怎么说话、看什么当依据"></textarea></label>
+    <p class="hint">建好只注册在资产池，不会自动上岗。要进项目，去「接入新项目」或排班配置里加座位。</p>
+    <div class="modal-actions"><button id="nx-save" class="btn primary">创建</button><button data-close class="btn">取消</button></div>
+    <div id="nx-result"></div>`);
+  $('nx-save').addEventListener('click', async () => {
+    const payload = {
+      id: $('nx-id').value.trim(),
+      name: $('nx-name').value.trim(),
+      expertise: $('nx-tags').value,
+      sections: { 职责: $('nx-duty').value, 边界: $('nx-bound').value },
+      persona: { body: $('nx-persona').value },
+    };
+    $('nx-save').disabled = true;
+    const res = await send('/api/experts', 'POST', payload);
+    $('nx-save').disabled = false;
+    if (res.detail) { $('nx-result').innerHTML = `<p class="danger-text">创建失败：${esc(errText(res.detail))}</p>`; return; }
+    assetsCache = null;
+    hideModal();
+    await renderStaff();
+  });
 }
 
 function hideStaffDrawer() {
@@ -603,23 +1025,29 @@ function hideStaffDrawer() {
 
 async function renderStaff() {
   const data = await api(`/api/projects/${encodeURIComponent(projectId)}/staff`);
+  if (!assetsCache) assetsCache = await api('/api/assets').catch(() => []);
   const flat = [];
   data.forEach((d) => {
     if (d.minister) flat.push(d.minister);
     d.experts.forEach((e) => flat.push(e));
   });
+  staffRows = flat;
+  staffDeptData = data;
 
   $('tab-body').innerHTML = `<div class="staff-tools">
       <input id="sf-q" placeholder="搜索姓名 / id / 能力 / 资产" value="${esc(staffFilter.q)}">
       <select id="sf-role"><option value="all">全部角色</option><option value="minister" ${staffFilter.role === 'minister' ? 'selected' : ''}>部长</option><option value="expert" ${staffFilter.role === 'expert' ? 'selected' : ''}>专家</option></select>
       <select id="sf-status"><option value="all">全部状态</option><option value="busy" ${staffFilter.status === 'busy' ? 'selected' : ''}>任务中</option><option value="idle" ${staffFilter.status === 'idle' ? 'selected' : ''}>空闲</option><option value="off" ${staffFilter.status === 'off' ? 'selected' : ''}>休息</option></select>
+      <label class="check"><input type="checkbox" id="sf-retired" ${staffFilter.retired ? 'checked' : ''}> 含已停用</label>
       <span class="st-count" id="sf-count"></span>
+      <button id="sf-new" class="btn">+ 新建专家</button>
     </div>
     <div id="staff-list"></div>`;
 
   const match = (b) => {
     if (!b) return false;
     const { q, role, status } = staffFilter;
+    if (!staffFilter.retired && b.retired) return false;
     if (role !== 'all' && b.role !== role) return false;
     if (status !== 'all' && b.status !== status) return false;
     if (q) {
@@ -641,10 +1069,11 @@ async function renderStaff() {
       ].filter(Boolean).join(' + ');
       $('staff-list').innerHTML = `<div class="empty-state"><p>没有符合条件的人</p><span>当前筛选：${active || '无'}</span><button id="sf-clear" class="btn">清除筛选</button></div>`;
       $('sf-clear').addEventListener('click', () => {
-        staffFilter = { q: '', role: 'all', status: 'all' };
+        staffFilter = { q: '', role: 'all', status: 'all', retired: false };
         $('sf-q').value = '';
         $('sf-role').value = 'all';
         $('sf-status').value = 'all';
+        $('sf-retired').checked = false;
         draw();
       });
       return;
@@ -655,16 +1084,18 @@ async function renderStaff() {
       const experts = d.experts.filter(match);
       if (!minister && !experts.length) return '';
       const collapsed = collapsedDepts.has(d.dept);
+      const active = d.experts.filter((e) => !e.retired).length;
       const assets = (d.minister ? assetCounts(d.minister).total : 0)
         + d.experts.reduce((sum, e) => sum + assetCounts(e).total, 0);
       return `<div class="dept-block">
           <div class="dept-head ${collapsed ? 'collapsed' : ''}" data-dept-toggle="${esc(d.dept)}">
             <h3>${esc(DEPT_NAME[d.dept] || d.dept)}</h3>
-            <span class="dept-meta">${d.minister ? '1 位部长 · ' : '未设部长 · '}${d.experts.length} 位专家 · 资产 ${assets} 项</span>
+            <span class="dept-meta">${d.minister ? '1 位部长 · ' : '未设部长 · '}${active} 位专家${d.experts.length > active ? `（停用 ${d.experts.length - active}）` : ''} · 资产 ${assets} 项</span>
             <span class="chev">▾</span>
           </div>
           <div class="dept-body" ${collapsed ? 'hidden' : ''}>
             ${minister}
+            ${d.minister ? `<div class="dept-add"><button class="btn tiny" data-add-expert="${esc(d.dept)}">+ 添加专家</button><span class="dept-add-hint">由 ${esc(d.minister.name)} 管理</span></div>` : ''}
             ${experts.length ? `<div class="mcards">${experts.map(expertCard).join('')}</div>` : ''}
           </div>
         </div>`;
@@ -680,6 +1111,8 @@ async function renderStaff() {
       const b = flat.find((x) => x.id === el.dataset.expert && x.dept === el.dataset.dept);
       if (b) showStaffDrawer(b);
     }));
+
+    $('staff-list').querySelectorAll('[data-add-expert]').forEach((el) => el.addEventListener('click', () => openAddExpert(el.dataset.addExpert)));
   };
 
   $('sf-q').addEventListener('input', (e) => {
@@ -689,6 +1122,8 @@ async function renderStaff() {
   });
   $('sf-role').addEventListener('change', (e) => { staffFilter.role = e.target.value; draw(); });
   $('sf-status').addEventListener('change', (e) => { staffFilter.status = e.target.value; draw(); });
+  $('sf-retired').addEventListener('change', (e) => { staffFilter.retired = e.target.checked; draw(); });
+  $('sf-new').addEventListener('click', openNewExpert);
   if (!renderStaff._drawerBound) {
     $('drawer').querySelectorAll('[data-close-drawer]').forEach((el) => el.addEventListener('click', hideStaffDrawer));
     renderStaff._drawerBound = true;
@@ -840,7 +1275,7 @@ function openFlowForm() {
     const context = {};
     [...new Set(ctxInputs)].forEach((k) => { const el = $(`fc-${k}`); if (el && el.value.trim()) context[k] = el.value.trim(); });
     const res = await post('/api/flows', { run_id, project: projectId, sop_id, context, operator: OPERATOR });
-    if (res.detail) { $('fc-result').innerHTML = `<p class="danger-text">建流程失败：${esc(res.detail.code || '未知')}</p>`; return; }
+    if (res.detail) { $('fc-result').innerHTML = `<p class="danger-text">建流程失败：${esc(errText(res.detail))}</p>`; return; }
     activeFlowId = run_id; hideModal(); await renderFlows();
   });
 }
@@ -849,6 +1284,11 @@ function openFlowForm() {
 async function renderAssets() {
   if (!assetsCache) assetsCache = await api('/api/assets');
   if (!sopsCache) sopsCache = await api('/api/sops');
+  if (!staffIdsLoaded && projectId) {
+    const staff = await api(`/api/projects/${encodeURIComponent(projectId)}/staff`);
+    staffIds = new Set(staff.flatMap((d) => [d.minister, ...d.experts].filter(Boolean).map((x) => x.id)));
+    staffIdsLoaded = true;
+  }
   const counts = Object.keys(KIND_NAME).map((k) => assetsCache.filter((a) => a.kind === k).length);
   const nav = Object.keys(KIND_NAME).map((k, i) => `<button class="${assetKind === k ? 'on' : ''}" data-kind="${k}"><span>${KIND_ICON[k]} ${KIND_NAME[k]}</span><span class="an-count">${counts[i]}</span></button>`).join('');
   const items = assetsCache.filter((a) => a.kind === assetKind).map((a) => {
@@ -858,8 +1298,15 @@ async function renderAssets() {
       if (sop) chain = `<div class="sop-chain">${sop.steps.map((s) => `<span class="sc-node">${esc(s.expert)}</span>`).reduce((acc, node, i) => acc + (i ? '<span class="sc-arrow">→</span>' : '') + node, '')}</div>`;
     }
     const used = (a.used_by || []).join('、') || '—';
+    const isExpert = a.kind === 'expert';
+    const title = a.name || a.id;
+    const subId = a.name && a.name !== a.id ? `<span class="ai-subid">${esc(a.id)}</span>` : '';
+    const unreg = isExpert && a.registered === false ? '<span class="tag warn">未登记</span>' : '';
+    const staffed = isExpert && staffIds.has(a.id);
+    const staffTag = isExpert ? `<span class="tag ${staffed ? 'done' : 'muted-tag'}">${staffed ? '在岗' : '未排班'}</span>` : '';
+    const editBtn = isExpert ? `<button class="btn tiny" data-edit-asset="${esc(a.id)}">编辑</button>` : `<button class="btn tiny" data-usedby="${esc(a.id)}">改归属</button>`;
     return `<div class="asset-item">
-      <div class="ai-top"><span class="ai-id">${esc(a.id)}</span><span class="tag ${a.kind === 'sop' ? 'sop' : a.kind === 'expert' ? 'role-expert' : ''}">${KIND_NAME[a.kind] || a.kind}</span><span class="tag ${a.always_on ? 'info' : ''}">${a.always_on ? '常驻' : '按需'}</span></div>
+      <div class="ai-top"><span class="ai-id">${esc(title)}</span>${subId}<span class="tag ${a.kind === 'sop' ? 'sop' : isExpert ? 'role-expert' : ''}">${KIND_NAME[a.kind] || a.kind}</span>${staffTag}${unreg}<span class="tag ${a.always_on ? 'info' : ''}">${a.always_on ? '常驻' : '按需'}</span>${editBtn}</div>
       <div class="ai-path">${esc(a.path || '')}</div>${chain}
       <div class="asset-meta"><span>版本 <b>v${esc(a.version || '—')}</b></span><span>被引用 <b>${esc(used)}</b></span>${a.verified_at ? `<span>核验 <b>${esc(a.verified_at)}</b></span>` : ''}</div>
     </div>`;
@@ -871,6 +1318,116 @@ async function renderAssets() {
     </div>`;
   $('tab-body').querySelectorAll('[data-kind]').forEach((b) => b.addEventListener('click', () => { assetKind = b.dataset.kind; renderAssets(); }));
   $('tab-body').querySelector('[data-add-kind]').addEventListener('click', () => openAssetForm(assetKind));
+  $('tab-body').querySelectorAll('[data-usedby]').forEach((b) => b.addEventListener('click', () => {
+    const asset = assetsCache.find((x) => x.id === b.dataset.usedby);
+    if (asset) openUsedBy(asset);
+  }));
+  $('tab-body').querySelectorAll('[data-edit-asset]').forEach((b) => b.addEventListener('click', () => openExpertEdit(b.dataset.editAsset)));
+}
+
+async function renderModels() {
+  const data = await api('/api/models');
+  const cards = (data.models || []).map((m) => {
+    const p = m.params || {};
+    const on = m.enabled;
+    const isDefault = data.default === m.id;
+    const params = [
+      ['上下文', p.context_window ? `${fmtNum(p.context_window)} tokens` : '—'],
+      ['最大输出', p.max_output ? `${fmtNum(p.max_output)} tokens` : '—'],
+      ['工具调用', p.tool_call ? '支持' : '不支持'],
+      ['成本', p.cost || '—'],
+      ['擅长', p.strength || '—'],
+      ['短板', p.weakness || '—'],
+    ].map(([k, v]) => `<div><i>${esc(k)}</i><b>${esc(v)}</b></div>`).join('');
+    return `<div class="model-card ${on ? '' : 'off'} ${isDefault ? 'default' : ''}">
+      <div class="mc-head">
+        <div><b>${esc(m.name)}</b>${isDefault ? '<span class="tag done">默认</span>' : ''}<span class="tag ${on ? 'done' : 'off'}">${on ? '启用' : '停用'}</span></div>
+        <span class="model-id">${esc(m.id)} · ${esc(m.backend)}</span>
+      </div>
+      <p class="model-desc">${esc(m.description || '—')}</p>
+      <div class="model-params">${params}</div>
+      <div class="model-actions">
+        ${isDefault ? '' : `<button class="btn tiny" data-mdefault="${esc(m.id)}" ${on ? '' : 'disabled'}>设为默认</button>`}
+        <button class="btn tiny" data-mtoggle="${esc(m.id)}" data-on="${on ? '0' : '1'}">${on ? '停用' : '启用'}</button>
+        <button class="btn tiny" data-medit="${esc(m.id)}">改中文名/参数</button>
+      </div>
+    </div>`;
+  }).join('');
+  $('tab-body').innerHTML = `<p class="hint" style="margin-bottom:14px">模型只登记配置与选型参数，凭证（base_url / api_key）只从环境变量读，不落盘、不回显。给专家分配在「在岗专家 → 编辑资料」里选。</p>
+    <div class="model-list">${cards}</div>`;
+  $('tab-body').querySelectorAll('[data-mdefault]').forEach((b) => b.addEventListener('click', async () => {
+    const res = await send('/api/models/default', 'POST', { model_id: b.dataset.mdefault });
+    if (res.detail) { alert(res.detail.message || '设置失败'); return; }
+    await renderModels();
+  }));
+  $('tab-body').querySelectorAll('[data-mtoggle]').forEach((b) => b.addEventListener('click', async () => {
+    const res = await send(`/api/models/${encodeURIComponent(b.dataset.mtoggle)}/toggle`, 'POST', { enabled: b.dataset.on === '1' });
+    if (res.detail) { alert(res.detail.message || '操作失败'); return; }
+    await renderModels();
+  }));
+  $('tab-body').querySelectorAll('[data-medit]').forEach((b) => b.addEventListener('click', () => {
+    const m = data.models.find((x) => x.id === b.dataset.medit);
+    if (m) openModelEdit(m);
+  }));
+}
+
+function openModelEdit(m) {
+  const p = m.params || {};
+  showModal(`编辑模型 · ${m.name}`, `
+    <label class="field-top">中文名<input id="mo-name" value="${esc(m.name)}"></label>
+    <label class="field-top">说明<textarea id="mo-desc" rows="2">${esc(m.description || '')}</textarea></label>
+    <div class="form-grid">
+      <label>上下文 tokens<input id="mo-ctx" type="number" value="${esc(p.context_window || 0)}"></label>
+      <label>最大输出 tokens<input id="mo-max" type="number" value="${esc(p.max_output || 0)}"></label>
+    </div>
+    <label class="check"><input type="checkbox" id="mo-tool" ${p.tool_call ? 'checked' : ''}> 支持工具调用</label>
+    <div class="form-grid">
+      <label>成本<input id="mo-cost" value="${esc(p.cost || '')}"></label>
+      <label>擅长<input id="mo-str" value="${esc(p.strength || '')}"></label>
+    </div>
+    <label class="field-top">短板<input id="mo-weak" value="${esc(p.weakness || '')}"></label>
+    <p class="hint">后端路由与凭证不在网页改，避免写坏系统配置。</p>
+    <div class="modal-actions"><button id="mo-save" class="btn primary">保存</button><button data-close class="btn">取消</button></div>
+    <div id="mo-result"></div>`);
+  $('mo-save').addEventListener('click', async () => {
+    const payload = {
+      name: $('mo-name').value.trim(),
+      description: $('mo-desc').value,
+      params: {
+        context_window: Number($('mo-ctx').value) || 0,
+        max_output: Number($('mo-max').value) || 0,
+        tool_call: $('mo-tool').checked,
+        cost: $('mo-cost').value.trim(),
+        strength: $('mo-str').value.trim(),
+        weakness: $('mo-weak').value.trim(),
+      },
+    };
+    const res = await send(`/api/models/${encodeURIComponent(m.id)}`, 'PATCH', payload);
+    if (res.detail) { $('mo-result').innerHTML = `<p class="danger-text">保存失败：${esc(errText(res.detail))}</p>`; return; }
+    hideModal();
+    await renderModels();
+  });
+}
+
+async function openUsedBy(asset) {
+  const all = await api('/api/experts');
+  const current = asset.used_by || [];
+  const rows = all.map((e) => `<label class="check"><input type="checkbox" value="${esc(e.id)}" ${current.includes(e.id) ? 'checked' : ''}> ${esc(e.name)} <span class="muted">${esc(e.id)}${e.status === 'retired' ? ' · 已停用' : ''}</span></label>`).join('');
+  showModal(`改归属 · ${asset.id}`, `
+    <p class="hint">勾选表示挂到这位专家名下。改的是注册表 used_by，和专家抽屉里看到的是同一份。</p>
+    <div class="check-col">${rows || '<p class="empty-line">还没有专家</p>'}</div>
+    <div class="modal-actions"><button id="ub-save" class="btn primary">保存</button><button data-close class="btn">取消</button></div>
+    <div id="ub-result"></div>`);
+  $('ub-save').addEventListener('click', async () => {
+    const picked = Array.from(document.querySelectorAll('.check-col input:checked')).map((i) => i.value);
+    $('ub-save').disabled = true;
+    const res = await post(`/api/assets/${encodeURIComponent(asset.id)}/used_by`, { used_by: picked });
+    $('ub-save').disabled = false;
+    if (res.detail) { $('ub-result').innerHTML = `<p class="danger-text">保存失败：${esc(errText(res.detail))}</p>`; return; }
+    assetsCache = null;
+    hideModal();
+    await renderAssets();
+  });
 }
 
 async function openAssetForm(kind) {
@@ -885,7 +1442,7 @@ async function openAssetForm(kind) {
     if (!name) { $('af-result').innerHTML = '<p class="danger-text">请填名称</p>'; return; }
     const scope = $('af-scope') ? $('af-scope').value.split(',').map((s) => s.trim()).filter(Boolean) : [];
     const result = await post('/api/assets/validate', { kind, name, scope });
-    if (result.status !== 'PASS') { $('af-result').innerHTML = `<p class="danger-text">校验失败：${esc(result.code || result.message || '未知')}</p>`; return; }
+    if (result.status !== 'PASS') { $('af-result').innerHTML = `<p class="danger-text">校验失败：${esc(errText(result))}</p>`; return; }
     const impact = await post('/api/assets/simulate', { id: result.id });
     const lines = impact.status === 'PASS'
       ? `受影响专家：${esc((impact.affected_experts || []).join('、') || '无')}<br>受影响项目：${esc((impact.affected_projects || []).join('、') || '无')}`
@@ -931,7 +1488,7 @@ function openNewProjectForm() {
     const channels = Array.from(document.querySelectorAll('.check input:checked')).map((i) => i.value);
     const spec = { project, name, departments, channels };
     const result = await post('/api/projects/draft', spec);
-    if (result.status !== 'DRAFT') { $('np-result').innerHTML = `<p class="danger-text">校验失败：${esc(result.code || result.message || '未知')}</p>`; return; }
+    if (result.status !== 'DRAFT') { $('np-result').innerHTML = `<p class="danger-text">校验失败：${esc(errText(result))}</p>`; return; }
     const drafts = result.plan.drafts.map((d) => `<div class="row"><span class="grow">${esc(d.target)}</span></div>`).join('');
     $('np-result').innerHTML = `
       <div class="preview-box"><b>将写入 ${result.plan.drafts.length} 个文件</b>${drafts}</div>
@@ -942,18 +1499,28 @@ function openNewProjectForm() {
       if (!authorization) { $('np-result').innerHTML += '<p class="danger-text">授权编号必填</p>'; return; }
       const done = await post('/api/projects/apply', { spec, authorization });
       if (done.status === 'applied') { hideModal(); location.reload(); }
-      else $('np-result').innerHTML += `<p class="danger-text">落盘失败：${esc(done.detail?.code || done.status || '未知')}</p>`;
+      else $('np-result').innerHTML += `<p class="danger-text">落盘失败：${esc(errText(done.detail || done.status))}</p>`;
     });
   });
 }
 
+let modalReturnFocus = null;
 function showModal(title, body) {
+  modalReturnFocus = document.activeElement;
   $('modal-title').textContent = title;
   $('modal-body').innerHTML = body;
   $('modal').classList.add('show');
+  document.body.classList.add('modal-open');
   $('modal').querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', hideModal));
+  const first = $('modal').querySelector('input:not([type=checkbox]), textarea, select');
+  if (first) first.focus();
 }
-function hideModal() { $('modal').classList.remove('show'); }
+function hideModal() {
+  $('modal').classList.remove('show');
+  document.body.classList.remove('modal-open');
+  if (modalReturnFocus && document.contains(modalReturnFocus)) modalReturnFocus.focus();
+  modalReturnFocus = null;
+}
 
 async function renderInvestigations() {
   const data = await api(`/api/projects/${encodeURIComponent(projectId)}/investigations`);
@@ -1023,7 +1590,7 @@ async function init() {
   projectId = projectsCache[0].id;
   const rawHash = (location.hash || '').replace('#', '');
   const [hashTab, hashExpert] = rawHash.split('/');
-  if (['overview', 'staff', 'flows', 'assets', 'gates', 'investigations', 'tasks', 'audit'].includes(hashTab)) currentTab = hashTab;
+  if (['overview', 'staff', 'flows', 'assets', 'models', 'gates', 'investigations', 'tasks', 'audit'].includes(hashTab)) currentTab = hashTab;
   pendingExpert = hashExpert || null;
   renderSwitcher();
   renderProjectMenu();
@@ -1036,8 +1603,8 @@ async function init() {
   $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) hideModal(); });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if ($('modal').classList.contains('show')) { hideModal(); return; }
     if ($('drawer') && !$('drawer').hidden) { hideStaffDrawer(); return; }
-    hideModal();
   });
   await renderProject();
 }

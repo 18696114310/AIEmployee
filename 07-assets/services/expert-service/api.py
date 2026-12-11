@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
+import yaml
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 
@@ -41,6 +42,21 @@ def _semaphore() -> asyncio.Semaphore:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _expert_model(expert_id: str) -> str | None:
+    """专家卡 frontmatter 里的 model；空表示用系统默认。"""
+    from config import EXPERTS_DIR
+    card = EXPERTS_DIR / expert_id / "expert.md"
+    if not card.exists():
+        return None
+    raw = card.read_text(encoding="utf-8")
+    if raw.startswith("---"):
+        parts = raw.split("---", 2)
+        if len(parts) >= 3:
+            front = yaml.safe_load(parts[1]) or {}
+            return str(front.get("model") or "") or None
+    return None
 
 
 def _authorize(requester: str, api_key: str) -> dict[str, Any]:
@@ -173,7 +189,8 @@ async def _execute(req: InvestigateRequest, entry: dict[str, Any]) -> dict[str, 
                 budget = {**entry.get("budget_default", {}), **req.budget}
                 system, tools = assembler.assemble(req.expert, req.question, req.requester)
                 payload, usage = await invoke_model(
-                    system, tools, req.question, req.context, budget
+                    system, tools, req.question, req.context, budget,
+                    model_id=_expert_model(req.expert),
                 )
                 code = validate_finding(payload)
                 if code:
