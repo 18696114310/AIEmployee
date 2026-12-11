@@ -16,6 +16,9 @@ __pycache__/
 *.sqlite3-shm
 taskdb.json
 
+# 测试与运行产物：报告、快照、截图
+output/
+
 # 日志
 *.log
 
