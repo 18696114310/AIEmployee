@@ -26,11 +26,21 @@ let staffDeptData = [];
 let staffIds = new Set();
 let staffIdsLoaded = false;
 let assetKind = 'expert';
-let collapsedDepts = new Set();
 let pendingExpert = null;
 let assessmentCache = {};
 
 const DEPT_NAME = { gm: '总经办', general: '综合部', market: '市场部', product: '产品部', rd: '研发部' };
+const DEPT_KEYS = ['gm', 'general', 'market', 'product', 'rd'];
+const DEPT_ROLE = {
+  gm: '统筹 · 决策支持', general: '行政 · 综合保障', market: '市场 · 客户拓展',
+  product: '产品 · 需求定义', rd: '研发 · 技术交付',
+};
+// 部门浅色底：用现有语义 token，深浅主题自动跟随
+const DEPT_TONE = {
+  gm: ['--accent-bg', '--accent'], general: ['--info-bg', '--info'],
+  market: ['--warning-bg', '--warning'], product: ['--purple-bg', '--purple'],
+  rd: ['--success-bg', '--success'],
+};
 const KIND_NAME = { expert: '专家', skill: '技能', memory: '记忆', sop: 'SOP', tool: 'tool' };
 const KIND_ICON = { expert: '◈', skill: '◐', memory: '▤', sop: '≡', tool: '⌘' };
 const STATUS_TEXT = { busy: '任务中', idle: '空闲', off: '休息' };
@@ -208,8 +218,8 @@ async function renderOverview() {
     ['在岗专家', p.summary.staff, '位', '按在岗卡统计', 'c1', '♟'],
     ['运行中任务', running, '个', 'flows 实时', 'c2', '⇄'],
     ['Token 消耗', fmtNum(totalTokens), '', 'KPI 聚合', 'c4', '◈'],
-    ['待处理变数', reviewPending + blocked, '项', 'review + blocked', 'c3', '⚑'],
-    ['待审闸门', reviewPending, '项', '需你裁决', 'c5', '⛭'],
+    ['待处理变数', reviewPending + blocked, '项', 'review + blocked', 'c7', '⚑'],
+    ['待审闸门', reviewPending, '项', '需你裁决', 'c3', '⛭'],
     ['任务达成率', tasks.length ? pct(doneTasks, tasks.length) : '—', tasks.length ? '%' : '', '已完成 / 总任务', 'c6', '✓'],
   ];
   const kpis = kpiData.map(([lab, val, unit, foot, cls, icon], i) => `<div class="kpi"><div class="top"><span class="lab">${lab}</span><span class="ki ${cls}">${icon}</span></div>
@@ -590,6 +600,7 @@ function ministerRow(b) {
     <div class="minist-duty">
       <p><b class="dl">职责</b>${esc(b.dutyText || '暂无工作内容描述')}</p>
       ${b.boundary ? `<p class="lim"><b class="dl">边界</b>${esc(b.boundary)}</p>` : ''}
+      <p class="lim"><b class="dl">资产</b>${esc(assetLine(n) || '未挂资产')}${b.model ? ` · 模型 ${esc(b.model)}` : ''}</p>
     </div>
     <div class="minist-kpi">
       <span><i>裁决</i><b>${flowDone}</b></span>
@@ -602,16 +613,15 @@ function ministerRow(b) {
 
 function expertCard(b) {
   const n = assetCounts(b);
-  const tags = (b.expertise || []).slice(0, 2);
-  const rest = (b.expertise || []).length - tags.length;
+  const tags = b.expertise || [];
   const now = b.current ? `<div class="mc-now">正在处理 ${esc(b.current.title)}</div>` : '';
   const stateTag = b.retired
     ? '<span class="tag off">已停用</span>'
     : `<span class="tag ${b.status}">${STATUS_TEXT[b.status] || b.status}</span>`;
   return `<button class="mcard ${b.retired ? 'retired' : ''}" data-expert="${esc(b.id)}" data-dept="${esc(b.dept)}">
     <div class="mc-top"><b>${esc(b.name)}</b>${stateTag}</div>
-    <p class="mc-role">${esc(dutyLabel(b))} · ${esc(DEPT_NAME[b.dept] || b.dept)}</p>
-    <div class="mc-tags">${tags.map((s) => `<span class="skill">${esc(s)}</span>`).join('')}${rest > 0 ? `<span class="mc-more">+${rest}</span>` : ''}</div>
+    <p class="mc-role">${esc(dutyLabel(b))} · ${esc(DEPT_NAME[b.dept] || b.dept)}${b.model ? ` · 模型 ${esc(b.model)}` : ''}</p>
+    <div class="mc-tags">${tags.map((s) => `<span class="skill">${esc(s)}</span>`).join('') || '<span class="mc-more">无能力标签</span>'}</div>
     <div class="mc-kpi">
       <span><i>交付</i><b>${b.kpi.delivered}</b></span>
       <span><i>调用</i><b>${b.kpi.calls}</b></span>
@@ -636,7 +646,11 @@ function assetItem(x) {
 
 function assetPicker(kind, attached) {
   const pool = (assetsCache || []).filter((a) => a.kind === kind && !attached.has(a.id));
-  if (!pool.length) return '';
+  // 池子为空时不留空白：给出明确提示，而不是让用户以为"添加按钮丢了"。
+  // 保留可定位的占位元素，删除资产后能就地把下拉换回来。
+  if (!pool.length) {
+    return `<p class="dr-nothing" data-nothing="${kind}">暂无可添加的${esc(KIND_NAME[kind] || kind)} · 该类型资产已全部挂载</p>`;
+  }
   return `<select class="dr-pick" data-pick="${kind}">
     <option value="">+ 添加${esc(KIND_NAME[kind] || kind)}</option>
     ${pool.map((a) => `<option value="${esc(a.id)}">${esc(a.name || a.id)}${a.name && a.name !== a.id ? ' · ' + esc(a.id) : ''}</option>`).join('')}
@@ -835,16 +849,31 @@ async function unbindAsset(b, el) {
   const res = await send(`/api/experts/${encodeURIComponent(b.id)}/assets`, 'POST', { asset_id: el.dataset.unbind, on: false });
   el.disabled = false;
   if (res.detail) { $('drawer-error').textContent = `移除失败：${errText(res.detail)}`; return; }
-  // 就地移除这一行，下拉里恢复这个选项
-  const kind = el.closest('.dr-sec').querySelector('[data-pick]')?.dataset.pick
-    || (el.dataset.listKind || inferAssetKind(el.dataset.unbind));
+  // 先按当前还在文档里的按钮定位分区与下拉，再更新计数，最后才移除这一行。
+  // 顺序不能反：bumpCount 依赖 el.closest('.dr-sec')，行一旦移除就找不到计数节点。
+  const section = el.closest('.dr-sec');
+  const assetId = el.dataset.unbind;
+  const kind = section?.querySelector('[data-pick]')?.dataset.pick
+    || el.dataset.listKind || inferAssetKind(assetId);
+  bumpCount(el, -1);
   const row = el.closest('.dr-item');
   if (row) row.remove();
-  bumpCount(el, -1);
-  const assetId = el.dataset.unbind;
   if (assetsCache) { const a = assetsCache.find((x) => x.id === assetId); if (a) a.used_by = (a.used_by || []).filter((x) => x !== b.id); }
-  // 恢复下拉选项（若该分区下拉还在）
-  const picker = $('drawer-body').querySelector(`[data-pick="${kind}"]`);
+  // 把这份资产放回下拉；若该分区原本没有下拉（池子为空），先把"暂无可添加"提示换成下拉
+  let picker = $('drawer-body').querySelector(`[data-pick="${kind}"]`);
+  if (!picker) {
+    const nothing = $('drawer-body').querySelector(`[data-nothing="${kind}"]`);
+    if (nothing) {
+      picker = document.createElement('select');
+      picker.className = 'dr-pick';
+      picker.dataset.pick = kind;
+      const head = document.createElement('option');
+      head.value = '';
+      head.textContent = `+ 添加${KIND_NAME[kind] || kind}`;
+      picker.appendChild(head);
+      nothing.replaceWith(picker);
+    }
+  }
   if (picker && !picker.querySelector(`option[value="${CSS.escape(assetId)}"]`)) {
     const asset = (assetsCache || []).find((x) => x.id === assetId);
     const label = asset ? (asset.name || asset.id) + (asset.name && asset.name !== asset.id ? ' · ' + asset.id : '') : assetId;
@@ -852,6 +881,10 @@ async function unbindAsset(b, el) {
     opt.value = assetId; opt.textContent = label;
     picker.appendChild(opt);
     picker.hidden = false;
+    if (!picker.dataset.bound) {
+      picker.dataset.bound = '1';
+      picker.addEventListener('change', () => onPickAsset(b, picker));
+    }
   }
 }
 
@@ -876,43 +909,53 @@ function bindStaffDrawer(b) {
     if (row) showStaffDrawer(row); else hideStaffDrawer();
   }));
   body.querySelectorAll('[data-unbind]').forEach((el) => el.addEventListener('click', () => unbindAsset(b, el)));
-  body.querySelectorAll('[data-pick]').forEach((el) => el.addEventListener('change', async () => {
-    const assetId = el.value;
-    if (!assetId) return;
-    const kind = el.dataset.pick;
-    el.disabled = true;
-    const res = await send(`/api/experts/${encodeURIComponent(b.id)}/assets`, 'POST', { asset_id: assetId, on: true });
-    el.disabled = false;
-    if (res.detail) { $('drawer-error').textContent = `添加失败：${errText(res.detail)}`; el.value = ''; return; }
-    // 就地更新：移除已选的下拉项、往列表追加一行、计数 +1，抽屉不重绘，可连续挂下一份。
-    const opt = el.querySelector(`option[value="${CSS.escape(assetId)}"]`);
-    const name = opt ? opt.textContent.split(' · ')[0] : assetId;
-    if (opt) opt.remove();
-    el.value = '';
-    const ul = body.querySelector(`[data-list="${kind}"]`);
-    if (ul) {
-      const li = document.createElement('li');
-      li.className = 'dr-item';
-      const idSpan = document.createElement('span');
-      idSpan.className = 'dr-id';
-      idSpan.textContent = name;
-      const viaSpan = document.createElement('span');
-      viaSpan.className = 'dr-via';
-      viaSpan.textContent = '归属';
-      const del = document.createElement('button');
-      del.className = 'dr-x';
-      del.dataset.unbind = assetId;
-      del.title = '从这位专家名下移除';
-      del.textContent = '×';
-      del.addEventListener('click', () => unbindAsset(b, del));
-      li.append(idSpan, viaSpan, del);
-      ul.appendChild(li);
-    }
-    bumpCount(el, 1);
-    // 同步缓存，避免下次重绘时这张卡还是旧的
-    if (assetsCache) { const a = assetsCache.find((x) => x.id === assetId); if (a && !a.used_by.includes(b.id)) a.used_by.push(b.id); }
-    if (!el.querySelector('option[value]:not([value=""])')) el.remove();
-  }));
+  body.querySelectorAll('[data-pick]').forEach((el) => el.addEventListener('change', () => onPickAsset(b, el)));
+}
+
+/* 在下拉里选了一份资产：挂上去，就地追加一行、计数 +1，抽屉不重绘，可连续挂下一份 */
+async function onPickAsset(b, el) {
+  const body = $('drawer-body');
+  const assetId = el.value;
+  if (!assetId) return;
+  const kind = el.dataset.pick;
+  el.disabled = true;
+  const res = await send(`/api/experts/${encodeURIComponent(b.id)}/assets`, 'POST', { asset_id: assetId, on: true });
+  el.disabled = false;
+  if (res.detail) { $('drawer-error').textContent = `添加失败：${errText(res.detail)}`; el.value = ''; return; }
+  const opt = el.querySelector(`option[value="${CSS.escape(assetId)}"]`);
+  const name = opt ? opt.textContent.split(' · ')[0] : assetId;
+  if (opt) opt.remove();
+  el.value = '';
+  const ul = body.querySelector(`[data-list="${kind}"]`);
+  if (ul) {
+    const li = document.createElement('li');
+    li.className = 'dr-item';
+    const idSpan = document.createElement('span');
+    idSpan.className = 'dr-id';
+    idSpan.textContent = name;
+    const viaSpan = document.createElement('span');
+    viaSpan.className = 'dr-via';
+    viaSpan.textContent = '归属';
+    const del = document.createElement('button');
+    del.className = 'dr-x';
+    del.dataset.unbind = assetId;
+    del.title = '从这位专家名下移除';
+    del.textContent = '×';
+    del.addEventListener('click', () => unbindAsset(b, del));
+    li.append(idSpan, viaSpan, del);
+    ul.appendChild(li);
+  }
+  bumpCount(el, 1);
+  // 同步缓存，避免下次重绘时这张卡还是旧的
+  if (assetsCache) { const a = assetsCache.find((x) => x.id === assetId); if (a && !a.used_by.includes(b.id)) a.used_by.push(b.id); }
+  // 挂完最后一份：把空下拉换成提示，而不是直接删掉元素（删了就没法在移除后恢复）
+  if (!el.querySelector('option[value]:not([value=""])')) {
+    const nothing = document.createElement('p');
+    nothing.className = 'dr-nothing';
+    nothing.dataset.nothing = kind;
+    nothing.textContent = `暂无可添加的${KIND_NAME[kind] || kind} · 该类型资产已全部挂载`;
+    el.replaceWith(nothing);
+  }
 }
 
 async function openExpertEdit(id) {
@@ -1079,33 +1122,59 @@ async function renderStaff() {
       return;
     }
 
-    $('staff-list').innerHTML = data.map((d) => {
+    const map = DEPT_KEYS.map((key, i) => {
+      const d = data.find((x) => x.dept === key);
+      const mins = d && d.minister ? 1 : 0;
+      const exps = d ? d.experts.filter((e) => !e.retired) : [];
+      const on = mins + exps.length;
+      const tone = DEPT_TONE[key];
+      return `<div class="sm-card ${on ? '' : 'dim'}" style="--dept-bg:var(${tone[0]});--dept-fg:var(${tone[1]})">
+        <span class="sm-ico">${esc(DEPT_NAME[key].slice(0, 1))}</span>
+        <span class="sm-body"><b>${esc(DEPT_NAME[key])}</b><small>${on ? esc(DEPT_ROLE[key]) : '待配置'}</small></span>
+        <span class="sm-num"><b>${on}</b><small>在岗</small></span>
+      </div>`;
+    }).join('');
+
+    $('staff-list').innerHTML = `<div class="staff-map">
+        <div class="sm-hd"><b>部门版图</b><span>${DEPT_KEYS.length} 个部门 · ${data.filter((d) => d.minister || d.experts.some((e) => !e.retired)).length} 个已配置在岗 · 下方按部门分区平铺全部明细</span></div>
+        <div class="sm-grid">${map}</div>
+      </div>` + data.map((d) => {
       const minister = d.minister && match(d.minister) ? ministerRow(d.minister) : '';
       const experts = d.experts.filter(match);
       if (!minister && !experts.length) return '';
-      const collapsed = collapsedDepts.has(d.dept);
       const active = d.experts.filter((e) => !e.retired).length;
       const assets = (d.minister ? assetCounts(d.minister).total : 0)
         + d.experts.reduce((sum, e) => sum + assetCounts(e).total, 0);
-      return `<div class="dept-block">
-          <div class="dept-head ${collapsed ? 'collapsed' : ''}" data-dept-toggle="${esc(d.dept)}">
-            <h3>${esc(DEPT_NAME[d.dept] || d.dept)}</h3>
-            <span class="dept-meta">${d.minister ? '1 位部长 · ' : '未设部长 · '}${active} 位专家${d.experts.length > active ? `（停用 ${d.experts.length - active}）` : ''} · 资产 ${assets} 项</span>
-            <span class="chev">▾</span>
+      const scores = [d.minister, ...d.experts]
+        .filter((x) => x && !x.retired && x.assessment && x.assessment.final != null)
+        .map((x) => Number(x.assessment.final));
+      const avg = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
+      // 部门职能标签：由本部门专家真实能力聚合，不编造
+      const funcs = [...new Set(d.experts.flatMap((e) => e.expertise || []))].slice(0, 5);
+      const idx = String(DEPT_KEYS.indexOf(d.dept) + 1).padStart(2, '0');
+      const tone = DEPT_TONE[d.dept];
+      const toneStyle = tone ? `style="--dept-bg:var(${tone[0]});--dept-fg:var(${tone[1]})"` : '';
+      return `<div class="dept-block" ${toneStyle}>
+          <div class="dept-head">
+            <span class="dept-no">${idx}</span>
+            <span class="dept-ico">${esc((DEPT_NAME[d.dept] || d.dept).slice(0, 1))}</span>
+            <span class="dept-title"><b>${esc(DEPT_NAME[d.dept] || d.dept)}</b><small>${esc(DEPT_ROLE[d.dept] || '')}</small></span>
+            <span class="dept-stats">
+              <span><i>部长</i> <b>${d.minister ? 1 : 0}</b></span>
+              <span><i>专家</i> <b>${active}</b></span>
+              <span><i>在岗</i> <b>${(d.minister ? 1 : 0) + active}</b></span>
+              <span><i>资产</i> <b>${assets}</b></span>
+              ${avg != null ? `<span><i>均分</i> <b>${avg}</b></span>` : ''}
+            </span>
           </div>
-          <div class="dept-body" ${collapsed ? 'hidden' : ''}>
+          <div class="dept-body">
+            ${funcs.length ? `<div class="dept-funcs"><span class="df-l">部门职能</span>${funcs.map((t) => `<span class="df-chip">${esc(t)}</span>`).join('')}</div>` : ''}
             ${minister}
             ${d.minister ? `<div class="dept-add"><button class="btn tiny" data-add-expert="${esc(d.dept)}">+ 添加专家</button><span class="dept-add-hint">由 ${esc(d.minister.name)} 管理</span></div>` : ''}
             ${experts.length ? `<div class="mcards">${experts.map(expertCard).join('')}</div>` : ''}
           </div>
         </div>`;
     }).join('');
-
-    $('staff-list').querySelectorAll('[data-dept-toggle]').forEach((el) => el.addEventListener('click', () => {
-      const d = el.dataset.deptToggle;
-      if (collapsedDepts.has(d)) collapsedDepts.delete(d); else collapsedDepts.add(d);
-      draw();
-    }));
 
     $('staff-list').querySelectorAll('[data-expert]').forEach((el) => el.addEventListener('click', () => {
       const b = flat.find((x) => x.id === el.dataset.expert && x.dept === el.dataset.dept);

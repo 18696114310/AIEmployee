@@ -30,7 +30,7 @@ assets:
     kind: skill
     version: 1.0.0
     path: 07-assets/skills/variance-triage@1.0.0
-    used_by: [redteam, reviewer]
+    used_by: [reviewer]
     always_on: false
     tags: [变数, 异常, 风险, 阻塞]
     verified_at: 2026-12-10
@@ -40,7 +40,7 @@ assets:
     version: 1.0.0
     path: 07-assets/memory/investment-system
     scope: [investment-system]
-    used_by: [redteam, senior-dev]
+    used_by: [senior-dev]
     always_on: false
     verified_at: 2026-12-10
   - id: investigate@1.0.0
@@ -48,7 +48,7 @@ assets:
     kind: sop
     version: 1.0.0
     path: 07-assets/sop/investigate
-    used_by: [redteam, senior-dev, reviewer]
+    used_by: [senior-dev, reviewer]
     always_on: false
     verified_at: 2026-12-10
   - id: nav-audit@1.0.0
@@ -64,7 +64,7 @@ assets:
     kind: tool
     version: 1.0.0
     path: 07-assets/tools/read-context
-    used_by: [redteam]
+    used_by: []
     always_on: false
     verified_at: 2026-12-10
   - id: data-researcher
