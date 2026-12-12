@@ -301,3 +301,106 @@ def test_assets_list_readonly(client):
     data = client.get("/api/assets").json()
     assert any(a["kind"] == "sop" for a in data)
     assert any(a["id"] == "redteam" for a in data)
+
+def test_asset_validate_auto_generates_pinyin_id(client):
+    result = client.post("/api/assets/validate", json={"kind": "expert", "name": "钱学森"}).json()
+    assert result["status"] == "PASS"
+    assert result["id"] == "qian-xue-sen"
+
+    bad = client.post("/api/assets/validate", json={"kind": "expert", "name": "龘靐"}).json()
+    assert bad["status"] == "FAIL"
+    assert bad["code"] == "VALIDATION_FAILED"
+
+
+def test_expert_deploy_writes_card_persona_and_registry(client, tmp_path, monkeypatch):
+    assets = tmp_path / "assets"
+    (assets / "templates").mkdir(parents=True)
+    (assets / "registry").mkdir()
+    (assets / "templates" / "expert.md").write_text(
+        (ROOT / "04-templates" / "expert.md").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    registry = assets / "registry" / "registry.yaml"
+    registry.write_text(
+        (ROOT / "07-assets/registry/registry.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    monkeypatch.setattr(gateway.asset_add, "ASSETS_DIR", assets)
+    monkeypatch.setattr(gateway.asset_add, "REGISTRY_PATH", registry)
+    monkeypatch.setattr(gateway.asset_add, "TEMPLATES_DIR", assets / "templates")
+    monkeypatch.setattr(gateway.asset_add, "REPO_ROOT", tmp_path)
+
+    validated = client.post(
+        "/api/assets/validate",
+        json={"kind": "expert", "name": "严法布", "asset_id": "legal-officer"},
+    ).json()
+    plan = validated["plan"]
+    done = client.post(
+        "/api/assets/deploy", json={"plan": plan, "authorization": "A-LEGAL-OFFICER"}
+    ).json()
+    assert done["status"] == "deployed", done
+    assert (tmp_path / "06-experts" / "legal-officer" / "expert.md").exists()
+    assert (tmp_path / "06-experts" / "legal-officer" / "persona.md").exists()
+    assert "legal-officer" in registry.read_text(encoding="utf-8")
+
+def test_suggest_id_endpoint(client):
+    result = client.post("/api/assets/suggest-id", json={"name": "严法布"}).json()
+    assert result["id"] == "yan-fa-bu"
+    assert result["status"] == "PASS"
+
+
+def test_set_minister_replaces_and_drops_expert_seat(client, tmp_path, monkeypatch):
+    """/minister 换人：新人选若是本部门专家，一并卸掉专家席，避免 SEAT_CONFLICT。"""
+    staff_root = tmp_path / "08-staffing" / "temp-proj"
+    staff_root.mkdir(parents=True)
+    (staff_root / "rd.yaml").write_text(
+        "project: temp-proj\ndept: rd\nminister: reviewer\nexperts: [yan-fa-bu]\nstatus: active\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(gateway.staffing_edit, "STAFFING_ROOT", tmp_path / "08-staffing")
+
+    done = client.post(
+        "/api/projects/temp-proj/depts/rd/minister", json={"expert_id": "yan-fa-bu"}
+    ).json()
+    assert done["status"] if "status" in done else True
+    assert done["minister"] == "yan-fa-bu"
+    assert done["previous"] == "reviewer"
+    assert done["removed_from_experts"] is True
+    card = (staff_root / "rd.yaml").read_text(encoding="utf-8")
+    assert "minister: yan-fa-bu" in card
+    assert "experts: []" in card
+
+
+def test_set_minister_same_person_is_noop(client, tmp_path, monkeypatch):
+    staff_root = tmp_path / "08-staffing" / "temp-proj"
+    staff_root.mkdir(parents=True)
+    card = staff_root / "rd.yaml"
+    card.write_text(
+        "project: temp-proj\ndept: rd\nminister: yan-fa-bu\nexperts: []\nstatus: active\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(gateway.staffing_edit, "STAFFING_ROOT", tmp_path / "08-staffing")
+    before = card.read_text(encoding="utf-8")
+    done = client.post(
+        "/api/projects/temp-proj/depts/rd/minister", json={"expert_id": "yan-fa-bu"}
+    ).json()
+    assert done["changed"] is False
+    assert card.read_text(encoding="utf-8") == before
+
+
+def test_set_minister_rejects_unregistered_expert(client, tmp_path, monkeypatch):
+    staff_root = tmp_path / "08-staffing" / "temp-proj"
+    staff_root.mkdir(parents=True)
+    (staff_root / "rd.yaml").write_text(
+        "project: temp-proj\ndept: rd\nminister: reviewer\nexperts: []\nstatus: active\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(gateway.staffing_edit, "STAFFING_ROOT", tmp_path / "08-staffing")
+    monkeypatch.setattr(
+        gateway.staffing_edit, "EXPERTS_DIR", tmp_path / "06-experts"
+    )
+    (tmp_path / "06-experts" / "ghost").mkdir(parents=True)
+    (tmp_path / "06-experts" / "ghost" / "expert.md").write_text("---\nname: 幽灵\n---\n", encoding="utf-8")
+    resp = client.post(
+        "/api/projects/temp-proj/depts/rd/minister", json={"expert_id": "ghost"}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["code"] == "EXPERT_NOT_REGISTERED"

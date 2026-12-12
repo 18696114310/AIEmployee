@@ -1,5 +1,4 @@
 ---
-expert: reviewer
 always_on: true
 ---
 

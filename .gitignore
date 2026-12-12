@@ -7,6 +7,8 @@ __pycache__/
 *.py[cod]
 *.pyo
 .pytest_cache/
+.pytest-*/
+.pt-*/
 
 # 运行状态：任务库、执行记录、审计日志都在仓外或运行时产生
 *.sqlite3

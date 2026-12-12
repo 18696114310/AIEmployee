@@ -24,6 +24,7 @@ let staffFilter = { q: '', role: 'all', status: 'all', retired: false };
 let staffRows = [];
 let staffDeptData = [];
 let staffIds = new Set();
+let staffDeptById = {};
 let staffIdsLoaded = false;
 let assetKind = 'expert';
 let pendingExpert = null;
@@ -960,7 +961,7 @@ async function onPickAsset(b, el) {
 
 async function openExpertEdit(id) {
   const d = await api(`/api/experts/${encodeURIComponent(id)}`);
-  if (d.detail) return;
+  if (d.detail) { showModal('无法编辑', `<p class="danger-text">${esc(errText(d.detail))}</p><div class="modal-actions"><button data-close class="btn">关闭</button></div>`); return; }
   const models = await api('/api/models');
   const modelOpts = (models.models || []).filter((m) => m.enabled).map((m) =>
     `<option value="${esc(m.id)}" ${d.model === m.id ? 'selected' : ''}>${esc(m.name)} · ${esc(m.id)}</option>`).join('');
@@ -997,6 +998,35 @@ async function openExpertEdit(id) {
     await renderStaff();
     const row = staffRows.find((x) => x.id === id);
     if (row) showStaffDrawer(row);
+  });
+}
+
+async function openSetMinister(dept) {
+  const all = await api('/api/experts');
+  const d = staffDeptData.find((x) => x.dept === dept);
+  const taken = new Set([...(d?.experts || []).map((e) => e.id)]);
+  const current = d?.minister?.id || '';
+  const pool = (all || []).filter((x) => x.id !== current);
+  const opts = pool.map((x) => {
+    const isExpert = taken.has(x.id);
+    return `<option value="${esc(x.id)}">${esc(x.name)}（${esc(x.id)}）${isExpert ? ' · 本部门专家，将自动卸下专家席' : ''}</option>`;
+  }).join('');
+  showModal(`更换部长 · ${DEPT_NAME[dept] || dept}`, `
+    <p class="hint">部长管人、不接具体任务。同一人不能既当部长又在本部门当专家；选中在岗专家会自动从专家列摘掉。</p>
+    <label class="field-top">选择部长
+      <select id="sm-expert">${opts || '<option value="">无可更换人选</option>'}</select>
+    </label>
+    <div class="modal-actions"><button id="sm-save" class="btn primary" ${pool.length ? '' : 'disabled'}>确认更换</button><button data-close class="btn">取消</button></div>
+    <div id="sm-result"></div>`);
+  $('sm-save').addEventListener('click', async () => {
+    const expertId = $('sm-expert').value;
+    if (!expertId) return;
+    $('sm-save').disabled = true;
+    const res = await send(`/api/projects/${encodeURIComponent(projectId)}/depts/${encodeURIComponent(dept)}/minister`, 'POST', { expert_id: expertId });
+    $('sm-save').disabled = false;
+    if (res.detail) { $('sm-result').innerHTML = `<p class="danger-text">更换失败：${esc(errText(res.detail))}</p>`; return; }
+    hideModal();
+    await renderStaff();
   });
 }
 
@@ -1170,7 +1200,7 @@ async function renderStaff() {
           <div class="dept-body">
             ${funcs.length ? `<div class="dept-funcs"><span class="df-l">部门职能</span>${funcs.map((t) => `<span class="df-chip">${esc(t)}</span>`).join('')}</div>` : ''}
             ${minister}
-            ${d.minister ? `<div class="dept-add"><button class="btn tiny" data-add-expert="${esc(d.dept)}">+ 添加专家</button><span class="dept-add-hint">由 ${esc(d.minister.name)} 管理</span></div>` : ''}
+            ${d.minister ? `<div class="dept-add"><button class="btn tiny" data-set-minister="${esc(d.dept)}">更换部长</button><button class="btn tiny" data-add-expert="${esc(d.dept)}">+ 添加专家</button><span class="dept-add-hint">由 ${esc(d.minister.name)} 管理</span></div>` : `<div class="dept-add"><button class="btn tiny" data-set-minister="${esc(d.dept)}">+ 设置部长</button><span class="dept-add-hint">本部门尚未设部长</span></div>`}
             ${experts.length ? `<div class="mcards">${experts.map(expertCard).join('')}</div>` : ''}
           </div>
         </div>`;
@@ -1182,6 +1212,7 @@ async function renderStaff() {
     }));
 
     $('staff-list').querySelectorAll('[data-add-expert]').forEach((el) => el.addEventListener('click', () => openAddExpert(el.dataset.addExpert)));
+    $('staff-list').querySelectorAll('[data-set-minister]').forEach((el) => el.addEventListener('click', () => openSetMinister(el.dataset.setMinister)));
   };
 
   $('sf-q').addEventListener('input', (e) => {
@@ -1356,8 +1387,17 @@ async function renderAssets() {
   if (!staffIdsLoaded && projectId) {
     const staff = await api(`/api/projects/${encodeURIComponent(projectId)}/staff`);
     staffIds = new Set(staff.flatMap((d) => [d.minister, ...d.experts].filter(Boolean).map((x) => x.id)));
+    staffDeptById = {};
+    staff.forEach((d) => {
+      [d.minister, ...(d.experts || [])].filter(Boolean).forEach((x) => {
+        (staffDeptById[x.id] = staffDeptById[x.id] || []).push(DEPT_NAME[d.dept] || d.dept);
+      });
+    });
     staffIdsLoaded = true;
   }
+  const nameById = {};
+  (assetsCache || []).forEach((a) => { if (a.name) nameById[a.id] = a.name; });
+  const refName = (id) => esc(nameById[id] || id);
   const counts = Object.keys(KIND_NAME).map((k) => assetsCache.filter((a) => a.kind === k).length);
   const nav = Object.keys(KIND_NAME).map((k, i) => `<button class="${assetKind === k ? 'on' : ''}" data-kind="${k}"><span>${KIND_ICON[k]} ${KIND_NAME[k]}</span><span class="an-count">${counts[i]}</span></button>`).join('');
   const items = assetsCache.filter((a) => a.kind === assetKind).map((a) => {
@@ -1366,7 +1406,7 @@ async function renderAssets() {
       const sop = (sopsCache || []).find((s) => s.id === a.id || a.id.startsWith(s.id));
       if (sop) chain = `<div class="sop-chain">${sop.steps.map((s) => `<span class="sc-node">${esc(s.expert)}</span>`).reduce((acc, node, i) => acc + (i ? '<span class="sc-arrow">→</span>' : '') + node, '')}</div>`;
     }
-    const used = (a.used_by || []).join('、') || '—';
+    const refs = (a.used_by || []).map(refName).join('、') || '—';
     const isExpert = a.kind === 'expert';
     const title = a.name || a.id;
     const subId = a.name && a.name !== a.id ? `<span class="ai-subid">${esc(a.id)}</span>` : '';
@@ -1374,10 +1414,22 @@ async function renderAssets() {
     const staffed = isExpert && staffIds.has(a.id);
     const staffTag = isExpert ? `<span class="tag ${staffed ? 'done' : 'muted-tag'}">${staffed ? '在岗' : '未排班'}</span>` : '';
     const editBtn = isExpert ? `<button class="btn tiny" data-edit-asset="${esc(a.id)}">编辑</button>` : `<button class="btn tiny" data-usedby="${esc(a.id)}">改归属</button>`;
+    // 类型专属字段：不同资产各有各的关键信息，显示出来才知道它干什么、归谁用
+    let extra = '';
+    if (isExpert) {
+      const dept = (staffDeptById[a.id] || []).join('、');
+      extra = `<div class="ai-extra"><span>在岗部门 <b>${esc(dept || '未排班')}</b></span></div>`;
+    } else if (a.kind === 'skill' && (a.tags || []).length) {
+      extra = `<div class="ai-extra"><span>命中词 <b>${esc(a.tags.join('、'))}</b></span></div>`;
+    } else if (a.kind === 'memory' && (a.scope || []).length) {
+      extra = `<div class="ai-extra"><span>作用域 <b>${esc(a.scope.map(refName).join('、'))}</b></span></div>`;
+    } else if (a.kind === 'position') {
+      extra = `<div class="ai-extra"><span>环节 <b>${esc(a.stage || '—')}</b></span><span>项目 <b>${esc(refName(a.project || '—'))}</b></span></div>`;
+    }
     return `<div class="asset-item">
       <div class="ai-top"><span class="ai-id">${esc(title)}</span>${subId}<span class="tag ${a.kind === 'sop' ? 'sop' : isExpert ? 'role-expert' : ''}">${KIND_NAME[a.kind] || a.kind}</span>${staffTag}${unreg}<span class="tag ${a.always_on ? 'info' : ''}">${a.always_on ? '常驻' : '按需'}</span>${editBtn}</div>
-      <div class="ai-path">${esc(a.path || '')}</div>${chain}
-      <div class="asset-meta"><span>版本 <b>v${esc(a.version || '—')}</b></span><span>被引用 <b>${esc(used)}</b></span>${a.verified_at ? `<span>核验 <b>${esc(a.verified_at)}</b></span>` : ''}</div>
+      <div class="ai-path">${esc(a.path || '')}</div>${chain}${extra}
+      <div class="asset-meta"><span>版本 <b>v${esc(a.version || '—')}</b></span><span>被引用 <b>${esc(refs)}</b></span>${a.verified_at ? `<span>核验 <b>${esc(a.verified_at)}</b></span>` : ''}</div>
     </div>`;
   }).join('');
   $('tab-body').innerHTML = `<p class="hint" style="margin-bottom:14px">资产是项目引用的定义，不属于单个项目；新增走 validate → simulate → Owner 回编号 → deploy。</p>
@@ -1502,22 +1554,42 @@ async function openUsedBy(asset) {
 async function openAssetForm(kind) {
   if (!catalogCache) catalogCache = await api('/api/catalog');
   const scopeHint = kind === 'memory' ? `<label>作用域（项目 id，逗号分隔）<input id="af-scope" placeholder="${esc(projectId)}"></label>` : '';
+  const idHint = (kind === 'expert' || kind === 'position')
+    ? `<label>英文 id（按名称自动生成，可改）<input id="af-id" placeholder="中文名会自动转拼音，例如 yan-fa-bu"></label>` : '';
   showModal(`新增${KIND_NAME[kind]}`, `
-    <label>名称<input id="af-name" placeholder="例如 new-check"></label>${scopeHint}
+    <label>名称<input id="af-name" placeholder="例如 new-check"></label>${idHint}${scopeHint}
     <div class="modal-actions"><button id="af-preview" class="btn primary">校验并预览</button><button data-close class="btn">取消</button></div>
     <div id="af-result"></div>`);
+  if ($('af-id')) {
+    let suggestTimer = null;
+    $('af-name').addEventListener('input', () => {
+      clearTimeout(suggestTimer);
+      suggestTimer = setTimeout(async () => {
+        const name = $('af-name').value.trim();
+        if (!name) { $('af-id').value = ''; return; }
+        const s = await post('/api/assets/suggest-id', { name });
+        $('af-id').value = s.id || '';
+        if (s.unknown && s.unknown.length) {
+          $('af-result').innerHTML = `<p class="danger-text">“${esc(s.unknown.join(''))}”没有收录拼音，请手动填英文 id</p>`;
+        }
+      }, 200);
+    });
+  }
   $('af-preview').addEventListener('click', async () => {
     const name = $('af-name').value.trim();
+    const assetId = $('af-id') ? $('af-id').value.trim() : '';
     if (!name) { $('af-result').innerHTML = '<p class="danger-text">请填名称</p>'; return; }
     const scope = $('af-scope') ? $('af-scope').value.split(',').map((s) => s.trim()).filter(Boolean) : [];
-    const result = await post('/api/assets/validate', { kind, name, scope });
+    const result = await post('/api/assets/validate', { kind, name, scope, asset_id: assetId });
     if (result.status !== 'PASS') { $('af-result').innerHTML = `<p class="danger-text">校验失败：${esc(errText(result))}</p>`; return; }
     const impact = await post('/api/assets/simulate', { id: result.id });
     const lines = impact.status === 'PASS'
       ? `受影响专家：${esc((impact.affected_experts || []).join('、') || '无')}<br>受影响项目：${esc((impact.affected_projects || []).join('、') || '无')}`
       : esc(impact.code || '影响面未知');
+    const files = result.plan.files || [result.plan.target];
+    const fileList = files.map((f) => `<div class="row"><span class="grow">${esc(f)}</span></div>`).join('');
     $('af-result').innerHTML = `
-      <div class="preview-box"><b>草稿</b><br>编号：${esc(result.id)}<br>落点：${esc(result.plan.target)}<br>${lines}</div>
+      <div class="preview-box"><b>将写入 ${files.length} 个文件</b>${fileList}<br>编号：${esc(result.id)}<br>${lines}</div>
       <label>授权编号（Owner 确认后填写）<input id="af-auth" placeholder="例如 A-2026-001"></label>
       <div class="modal-actions"><button id="af-deploy" class="btn primary">确认部署</button></div>`;
     $('af-deploy').addEventListener('click', async () => {
@@ -1525,7 +1597,11 @@ async function openAssetForm(kind) {
       if (!authorization) { $('af-result').innerHTML += '<p class="danger-text">授权编号必填</p>'; return; }
       const done = await post('/api/assets/deploy', { plan: result.plan, authorization });
       if (done.status === 'deployed') { assetsCache = null; hideModal(); await renderProject(); }
-      else $('af-result').innerHTML += `<p class="danger-text">部署失败：${esc(done.status)}</p>`;
+      else {
+        const partial = (done.written || []).length
+          ? `<br>已写入 ${done.written.length} 个文件：${esc(done.written.join('、'))}` : '';
+        $('af-result').innerHTML += `<p class="danger-text">部署失败：${esc(done.status || done.detail)}${partial}</p>`;
+      }
     });
   });
 }

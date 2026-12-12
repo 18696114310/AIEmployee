@@ -713,6 +713,12 @@ def list_assets() -> list[dict[str, Any]]:
     return assets
 
 
+@app.post("/api/assets/suggest-id")
+def asset_suggest_id(body: dict[str, Any]) -> dict[str, Any]:
+    """中文名转拼音 id：给表单实时预填用，不落盘。"""
+    return asset_add.suggest_id(str(body.get("name", "")))
+
+
 @app.post("/api/assets/validate")
 def asset_validate(body: dict[str, Any]) -> dict[str, Any]:
     """机器起草资产编号与草稿，不落盘。"""
@@ -720,6 +726,7 @@ def asset_validate(body: dict[str, Any]) -> dict[str, Any]:
         str(body.get("kind", "")),
         str(body.get("name", "")),
         list(body.get("scope") or []),
+        asset_id=str(body.get("asset_id") or ""),
     )
 
 
@@ -736,7 +743,15 @@ def asset_deploy(body: dict[str, Any]) -> dict[str, Any]:
     authorization = str(body.get("authorization", "")).strip()
     if not authorization or not plan.get("target"):
         raise HTTPException(400, detail={"code": "AUTHORIZATION_REQUIRED"})
-    write_channel.authorize(authorization, str(plan["target"]))
+    # 卡、人格、注册表是三次独立写入，必须逐一登记授权。
+    # 过去只登记卡，注册表那次被 write_guarded 拒掉，前端却显示"部署成功"。
+    targets = [str(plan["target"])]
+    targets.extend(
+        str(f["target"]) for f in (plan.get("extra_files") or []) if f.get("target")
+    )
+    targets.append(str(plan.get("registry_target") or asset_add.REGISTRY_PATH))
+    for target in dict.fromkeys(targets):
+        write_channel.authorize(authorization, target)
     return asset_add.deploy_plan(plan, authorization)
 
 
@@ -1065,6 +1080,18 @@ def model_default(body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
 
 
+
+
+@app.post("/api/projects/{project_id}/depts/{dept}/minister")
+def dept_set_minister(project_id: str, dept: str, body: dict[str, Any]) -> dict[str, Any]:
+    """更换部门部长。新人选若是本部门在岗专家，会自动从专家列摘掉。"""
+    expert_id = str(body.get("expert_id") or "").strip()
+    if not expert_id:
+        raise HTTPException(400, detail={"code": "EXPERT_ID_REQUIRED"})
+    try:
+        return staffing_edit.set_minister(project_id, dept, expert_id, requester=WEB_OPERATOR)
+    except staffing_edit.EditError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
 
 
 @app.post("/api/projects/{project_id}/depts/{dept}/experts")

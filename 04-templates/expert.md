@@ -5,6 +5,8 @@ name: {{name}}
 version: 1.0.0
 expertise: []
 used_by: []
+status: active
+model: ''
 source_of_truth: true
 ---
 

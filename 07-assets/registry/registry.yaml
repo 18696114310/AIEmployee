@@ -95,3 +95,10 @@ assets:
     project: investment-system
     stage: nav.daily_close
     verified_at: 2026-12-12
+  - id: yan-fa-bu
+    kind: expert
+    version: 1.0.0
+    path: 06-experts/yan-fa-bu
+    used_by: []
+    always_on: false
+    verified_at: 2026-12-12

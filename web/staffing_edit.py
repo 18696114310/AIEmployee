@@ -1,6 +1,6 @@
-"""部门排班的写通道：给某个部门添加/摘除专家座位。
+"""部门排班的写通道：给某个部门设置部长、添加/摘除专家座位。
 
-正本在 08-staffing/<project>/<dept>.yaml。改的是 experts 列表那一行，
+正本在 08-staffing/<project>/<dept>.yaml。改的是 minister / experts 那几行，
 其余字段与注释原样保留，避免整份 dump 冲掉人写的格式。
 所有写走 write_guarded(risk="low")：免授权编号，但 pending / committed 两条审计照写。
 """
@@ -66,6 +66,14 @@ def _replace_experts_line(text: str, ids: list[str]) -> str:
     return text.rstrip("\n") + "\n" + line + "\n"
 
 
+def _replace_minister_line(text: str, minister_id: str) -> str:
+    """只替换 minister: xxx 这一行，保留其它字段和注释。"""
+    line = f"minister: {minister_id}"
+    if re.search(r"^minister:\s*", text, flags=re.MULTILINE):
+        return re.sub(r"^minister:\s*.*$", lambda _m: line, text, count=1, flags=re.MULTILINE)
+    return text.rstrip("\n") + "\n" + line + "\n"
+
+
 def _write(card: Path, text: str, requester: str, action: str, subject: str) -> None:
     receipt = write_guarded(
         {
@@ -87,6 +95,52 @@ def _check_expert(expert_id: str) -> str:
     if not (EXPERTS_DIR / expert_id / "expert.md").exists():
         raise EditError("EXPERT_NOT_FOUND", expert_id)
     return expert_id
+
+
+def _check_registered(expert_id: str) -> None:
+    """部长必须在注册表登记——bootstrap 自检核这一条，没登记的上岗也会派不出活。"""
+    reg = REPO_ROOT / "07-assets" / "registry" / "registry.yaml"
+    data = yaml.safe_load(reg.read_text(encoding="utf-8")) or {}
+    ids = {
+        str(a.get("id"))
+        for a in (data.get("assets") or [])
+        if a.get("kind") == "expert"
+    }
+    if expert_id not in ids:
+        raise EditError("EXPERT_NOT_REGISTERED", f"{expert_id} 未登记注册表")
+
+
+def set_minister(
+    project_id: str, dept: str, expert_id: str, requester: str = "web"
+) -> dict[str, Any]:
+    """更换部门部长。
+
+    同名专家若在本部门在岗，一并从 experts 摘掉——一人不能既管人又做事，
+    bootstrap 的 SEAT_CONFLICT 也会拦这种情况。旧部长只卸任，不自动转专家。
+    """
+    expert_id = _check_expert(expert_id)
+    _check_registered(expert_id)
+    card = _path(project_id, dept)
+    spec = _read(card)
+    old = str(spec.get("minister") or "")
+    experts = [str(x) for x in (spec.get("experts") or [])]
+    if expert_id == old:
+        return {"dept": dept, "minister": expert_id, "changed": False}
+
+    removed = expert_id in experts
+    if removed:
+        experts = [x for x in experts if x != expert_id]
+    text = _replace_minister_line(card.read_text(encoding="utf-8"), expert_id)
+    if removed:
+        text = _replace_experts_line(text, experts)
+    _write(card, text, requester, "staffing.set_minister", f"{project_id}/{dept}:{expert_id}")
+    return {
+        "dept": dept,
+        "minister": expert_id,
+        "previous": old,
+        "changed": True,
+        "removed_from_experts": removed,
+    }
 
 
 def add_expert(project_id: str, dept: str, expert_id: str, requester: str = "web") -> dict[str, Any]:

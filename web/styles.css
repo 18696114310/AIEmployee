@@ -428,7 +428,8 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .asset-nav button.on { background: var(--accent-bg); color: var(--accent); }
 .asset-nav button .an-count { font-size: 10px; color: var(--faint-fg); }
 .asset-nav button.on .an-count { color: var(--accent); }
-.asset-item { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px; margin-bottom: 9px; }
+.asset-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; align-content: start; }
+.asset-item { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px; min-width: 0; }
 .asset-item:hover { border-color: var(--border-strong); }
 .asset-item .ai-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .asset-item .ai-id { font-size: 13px; font-weight: 600; }
@@ -442,6 +443,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .sop-chain { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .sop-chain .sc-node { font-size: 10px; padding: 2px 8px; border-radius: 999px; background: var(--secondary); color: var(--muted-fg); border: 1px solid var(--border); }
 .sop-chain .sc-arrow { color: var(--faint-fg); font-size: 10px; }
+.ai-extra { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 7px; padding-top: 7px; border-top: 1px dashed var(--border); }
+.ai-extra span { font-size: 10px; color: var(--faint-fg); }
+.ai-extra b { color: var(--fg); font-weight: 500; font-size: 11px; }
 
 /* 调研 / 任务 / 审计 */
 .inv-card { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 13px 15px; margin-bottom: 10px; }
@@ -483,6 +487,7 @@ code { background: var(--secondary); padding: 1px 5px; border-radius: 4px; font-
   .main { padding: 18px 16px 40px; }
   .asset-layout { grid-template-columns: 1fr; }
   .asset-nav { border-right: 0; padding-right: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+  .asset-list { grid-template-columns: 1fr; }
 }
 
 /* 闸门与触发面板 */

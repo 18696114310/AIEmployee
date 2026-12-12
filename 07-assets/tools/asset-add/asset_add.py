@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -16,9 +17,11 @@ ASSETS_DIR = TOOL_DIR.parents[1]
 REPO_ROOT = TOOL_DIR.parents[2]
 SERVICES_DIR = ASSETS_DIR / "services"
 GOVERNANCE_DIR = SERVICES_DIR / "governance"
-if str(GOVERNANCE_DIR) not in sys.path:
-    sys.path.insert(0, str(GOVERNANCE_DIR))
+for _extra in (GOVERNANCE_DIR, TOOL_DIR):
+    if str(_extra) not in sys.path:
+        sys.path.insert(0, str(_extra))
 from write_channel import write_guarded  # noqa: E402
+from pinyin_id import to_slug, unknown_chars  # noqa: E402
 
 REGISTRY_PATH = ASSETS_DIR / "registry" / "registry.yaml"
 TEMPLATES_DIR = REPO_ROOT / "04-templates"
@@ -40,16 +43,42 @@ FILENAMES = {
     "tool": "TOOL.md",
     "position": "{id}.yaml",
 }
+# 与 03-naming/schemas.md、web/expert_edit.py 同一套规则。中文名不能当 id，
+# 否则目录建得出来，编辑页和 bootstrap 却进不去。
+ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 
 def _registry() -> dict[str, Any]:
     return yaml.safe_load(REGISTRY_PATH.read_text(encoding="utf-8")) or {"version": 1, "assets": []}
 
 
-def _asset_id(kind: str, name: str) -> str:
-    base = name.strip().lower().replace(" ", "-")
+def _asset_id(kind: str, name: str, asset_id: str = "") -> str | None:
+    """算 id。显式 id 优先；没给时中文名走拼音转写，英文名沿用旧行为。
+
+    转不出来的生僻字不猜——交给 Owner 手填，避免生成一个对不上名字的机器键。
+    """
+    candidate = asset_id.strip()
+    if not candidate:
+        raw = name.strip()
+        candidate = (
+            to_slug(raw) if any(ord(ch) > 127 for ch in raw) else raw.lower().replace(" ", "-")
+        ) or ""
+    if not ID_PATTERN.fullmatch(candidate):
+        return None
     # 专家与岗位按 id 引用、不并存旧版本，所以不带版本后缀。
-    return base if kind in ("expert", "position") else f"{base}@1.0.0"
+    if kind in ("expert", "position") or "@" in candidate:
+        return candidate
+    return f"{candidate}@1.0.0"
+
+
+def suggest_id(name: str) -> dict[str, Any]:
+    """给前端实时预览用的建议 id，不落盘。"""
+    slug = to_slug(name)
+    return {
+        "status": "PASS" if slug else "FAIL",
+        "id": slug or "",
+        "unknown": unknown_chars(name),
+    }
 
 
 def _paths(kind: str, asset_id: str) -> tuple[str, str]:
@@ -67,16 +96,28 @@ def _paths(kind: str, asset_id: str) -> tuple[str, str]:
 
 
 def validate(
-    kind: str, name: str, scope: list[str] | None = None, extra: dict[str, Any] | None = None
+    kind: str,
+    name: str,
+    scope: list[str] | None = None,
+    extra: dict[str, Any] | None = None,
+    asset_id: str = "",
 ) -> dict[str, Any]:
     """算 id、查重、复制模板、生成草稿。不落盘。
 
     extra 用来填模板里的 {{project}} / {{expert}} / {{stage}} 这类占位；
-    没填的占位原样留给 Owner，机器不猜。
+    没填的占位原样留给 Owner，机器不猜。asset_id 是显式英文 id，
+    名称用中文时必填；英文名可以省略，保持老调用方不变。
     """
     if kind not in KIND_DIRS:
         return {"status": "FAIL", "code": "VALIDATION_FAILED", "message": f"未知类型 {kind}"}
-    asset_id = _asset_id(kind, name)
+    resolved = _asset_id(kind, name, asset_id)
+    if resolved is None:
+        unknown = unknown_chars(name)
+        message = "英文 id 只能是小写字母、数字与连字符"
+        if unknown:
+            message = f"这些字没收录拼音，请另填英文 id：{''.join(unknown)}"
+        return {"status": "FAIL", "code": "VALIDATION_FAILED", "message": message}
+    asset_id = resolved
     registry = _registry()
     if any(a.get("id") == asset_id for a in registry.get("assets", [])):
         return {"status": "FAIL", "code": "ASSET_EXISTS", "message": asset_id}
@@ -110,11 +151,28 @@ def validate(
         entry["used_by"] = [str(values["expert"])] if values.get("expert") else []
         entry["project"] = str(values.get("project") or "")
         entry["stage"] = str(values.get("stage") or "")
+    card_target = str(REPO_ROOT / file_rel)
+    # 专家卡单独生成人格草稿：web 的另一个新建入口本来就是卡 + 人格 + 注册表三件，
+    # 资产库这条路径不能只落一半，否则装配时人格为空。
+    extra_files: list[dict[str, str]] = []
+    if kind == "expert":
+        extra_files.append(
+            {
+                "role": "persona",
+                "target": str(REPO_ROOT / KIND_DIRS[kind] / asset_id / "persona.md"),
+                "content": "---\nalways_on: false\n---\n\n待补充。\n",
+            }
+        )
+    registry_target = str(REGISTRY_PATH)
     plan = {
         "id": asset_id,
         "kind": kind,
-        "target": str(REPO_ROOT / file_rel),
+        "target": card_target,
         "content": body,
+        "extra_files": extra_files,
+        "registry_target": registry_target,
+        # 预览用：把真实要写的路径一次列全，避免"部署成功却少一个文件"。
+        "files": [card_target] + [f["target"] for f in extra_files] + [registry_target],
         "registry_entry": entry,
     }
     return {"status": "PASS", "plan": plan, "id": asset_id}
@@ -155,34 +213,68 @@ def simulate(asset_id: str) -> dict[str, Any]:
 
 
 def deploy_plan(plan: dict[str, Any], authorization: str = "") -> dict[str, Any]:
-    """按计划字典写目录、正文、注册表；高风险，必须带授权编号。"""
-    target = plan["target"]
-    receipt = write_guarded(
-        {
-            "target": target,
-            "payload": plan["content"],
-            "risk": "high",
-            "requester": "asset-add",
-            "authorization": authorization,
-        }
+    """按计划字典写目录、正文、注册表；高风险，必须带授权编号。
+
+    每一处写入都看回执。任何一处失败就如实返回失败状态并带已写入清单，
+    不再把"卡写进去了、注册表没跟上"报告成 deployed。
+    """
+    written: list[str] = []
+    ops: list[dict[str, str]] = [{"target": plan["target"], "payload": plan["content"]}]
+    ops.extend(
+        {"target": f["target"], "payload": f["content"]}
+        for f in (plan.get("extra_files") or [])
     )
-    if receipt["status"] != "committed":
-        return {"status": receipt["status"], "op": receipt}
+    first_receipt: dict[str, Any] | None = None
+    for op in ops:
+        receipt = write_guarded(
+            {
+                "target": op["target"],
+                "payload": op["payload"],
+                "risk": "high",
+                "requester": "asset-add",
+                "authorization": authorization,
+            }
+        )
+        if first_receipt is None:
+            first_receipt = receipt
+        if receipt["status"] != "committed":
+            return {
+                "status": receipt["status"],
+                "op": receipt,
+                "written": written,
+                "partial": True,
+            }
+        written.append(op["target"])
 
     registry = _registry()
     entry = plan["registry_entry"]
     if not any(a.get("id") == entry["id"] for a in registry.get("assets", [])):
         registry.setdefault("assets", []).append(entry)
+    registry_target = str(plan.get("registry_target") or REGISTRY_PATH)
     registry_receipt = write_guarded(
         {
-            "target": str(REGISTRY_PATH),
+            "target": registry_target,
             "payload": yaml.safe_dump(registry, allow_unicode=True, sort_keys=False),
             "risk": "high",
             "requester": "asset-add",
             "authorization": authorization,
         }
     )
-    return {"status": "deployed", "id": entry["id"], "receipt": receipt, "registry": registry_receipt}
+    if registry_receipt["status"] != "committed":
+        return {
+            "status": registry_receipt["status"],
+            "op": registry_receipt,
+            "written": written,
+            "partial": True,
+        }
+    written.append(registry_target)
+    return {
+        "status": "deployed",
+        "id": entry["id"],
+        "receipt": first_receipt or {},
+        "registry": registry_receipt,
+        "files": written,
+    }
 
 
 def deploy(plan_path: str, authorization: str = "") -> dict[str, Any]:
@@ -197,6 +289,7 @@ def main() -> None:
     p_validate = sub.add_parser("validate")
     p_validate.add_argument("--kind", required=True)
     p_validate.add_argument("--name", required=True)
+    p_validate.add_argument("--id", default="", help="英文 id；中文名时必填")
     p_validate.add_argument("--scope", nargs="*", default=[])
     # 模板里的占位由 Owner 用 --field 填，机器不猜 project / expert / stage。
     p_validate.add_argument("--field", action="append", default=[], metavar="KEY=VALUE")
@@ -219,7 +312,7 @@ def main() -> None:
                 return
             key, value = item.split("=", 1)
             extra[key.strip()] = value.strip()
-        result = validate(args.kind, args.name, args.scope, extra)
+        result = validate(args.kind, args.name, args.scope, extra, args.id)
     elif args.command == "simulate":
         result = simulate(args.id)
     else:
