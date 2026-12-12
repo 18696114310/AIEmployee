@@ -1,0 +1,24 @@
+# 进镜像的只有代码与定义层默认值，运行期产物和本地环境一律不带。
+.git
+.gitignore
+.dockerignore
+.idea
+.vscode
+.env
+.env.*
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.pt-*
+output
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.log
+tests
+doc
+docker-compose.yml
+Dockerfile
+README.md

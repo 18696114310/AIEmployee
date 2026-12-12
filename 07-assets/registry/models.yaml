@@ -1,51 +1,49 @@
 version: 1
-# 模型注册表：display 给人类看，params 是选型要看的关键参数，路由给系统用。
-# backend=mock 离线可跑；openai-compatible 走 MODEL_BASE_URL + MODEL_API_KEY（凭证只在环境变量）。
-default: mock
+default: local-qwen
 models:
-  - id: mock
-    name: 离线演示模型
-    backend: mock
-    enabled: true
-    description: 不联网，按问题给一条确定结论。用来验证整条链路，不用于真实决策。
-    params:
-      context_window: 0
-      max_output: 0
-      tool_call: false
-      cost: 免费
-      strength: 链路验证
-      weakness: 不读真实数据，结论固定
-    route:
-      model: local-model
-  - id: local-qwen
-    name: 本地通义千问
-    backend: openai-compatible
-    enabled: false
-    description: 部署在内网的 OpenAI 兼容端点，数据不出内网。
-    params:
-      context_window: 32768
-      max_output: 4096
-      tool_call: true
-      cost: 自建显卡
-      strength: 数据不出内网、可微调
-      weakness: 显存占用高，并发受限于显卡
-    route:
-      model: qwen2.5-32b
-      base_url_env: MODEL_BASE_URL
-      api_key_env: MODEL_API_KEY
-  - id: cloud-deepseek
-    name: 云端 DeepSeek
-    backend: openai-compatible
-    enabled: false
-    description: 走云端 OpenAI 兼容端点，强推理，按 token 计费。
-    params:
-      context_window: 64000
-      max_output: 8192
-      tool_call: true
-      cost: 按 token 计费
-      strength: 推理强、上下文长
-      weakness: 数据出内网，需管控敏感信息
-    route:
-      model: deepseek-chat
-      base_url_env: MODEL_BASE_URL
-      api_key_env: MODEL_API_KEY
+- id: mock
+  name: 离线演示模型
+  backend: mock
+  enabled: true
+  description: 不联网，按问题给一条确定结论。用来验证整条链路，不用于真实决策。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 免费
+    strength: 链路验证
+    weakness: 不读真实数据，结论固定
+  route:
+    model: local-model
+- id: local-qwen
+  name: 本地通义千问
+  backend: openai-compatible
+  enabled: true
+  description: 部署在内网的 OpenAI 兼容端点，数据不出内网。
+  params:
+    context_window: 32768
+    max_output: 4096
+    tool_call: true
+    cost: 自建显卡
+    strength: 数据不出内网、可微调
+    weakness: 显存占用高，并发受限于显卡
+  route:
+    model: qwen2.5-32b
+    base_url_env: MODEL_BASE_URL
+    api_key_env: MODEL_API_KEY
+- id: cloud-deepseek
+  name: 云端 DeepSeek
+  backend: openai-compatible
+  enabled: false
+  description: 走云端 OpenAI 兼容端点，强推理，按 token 计费。
+  params:
+    context_window: 64000
+    max_output: 8192
+    tool_call: true
+    cost: 按 token 计费
+    strength: 推理强、上下文长
+    weakness: 数据出内网，需管控敏感信息
+  route:
+    model: deepseek-chat
+    base_url_env: MODEL_BASE_URL
+    api_key_env: MODEL_API_KEY

@@ -24,6 +24,7 @@ output/
 # 日志
 *.log
 
-# 环境与凭证
+# 环境与凭证（示例文件是空壳，要进仓库）
 .env
 .env.*
+!.env.example

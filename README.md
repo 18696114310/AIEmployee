@@ -12,6 +12,29 @@
 2. **管工作**：任务给谁、怎么算合格、进度记在哪、做完留什么档。
 3. **供员工**：别的系统按标准接口调用本仓定义的专家，拿结论后自行落盘；AI 不写调用方的数据。
 
+## 运行
+
+**容器（推荐）**
+
+```bash
+cp .env.example .env                          # 填调用方密钥与模型地址
+docker compose up -d                          # 控制台 :8000，专家服务在内部 8765
+docker compose pull && docker compose up -d   # 更新：只换镜像，数据与定义不动
+```
+
+镜像由 `.github/workflows/docker.yml` 在推到 main 时构建，发布到 `ghcr.io/18696114310/aiemployee`。控制台「设置 → 版本」拿当前 tag 去问仓库，比对镜像标签里的 commit：容器换不掉自己的镜像，所以更新给的是宿主机要执行的那两行命令。要它自己跟新，`.env` 里写 `APP_AUTO_UPDATE=true` 并 `docker compose --profile auto up -d`。
+
+专家卡、注册表、排班、项目与 `/data` 都挂在卷上，第一次创建时从镜像内容播种，之后换镜像不会覆盖。
+
+**本机直接跑**
+
+```bash
+pip install -r requirements.txt
+python -m uvicorn gateway:app --app-dir web --port 8000
+```
+
+这时版本来自 git，检查更新问远端，更新做快进合并。
+
 ## 文档
 
 - [架构设计](doc/architecture.md)：定义层、运行层、接入与供给层、治理层的组成与调用关系，含专家服务、资产池自动化、任务队列、授权审计四个机制，以及接口定义与落地顺序。当前状态：待审批。

@@ -53,6 +53,7 @@ expert_edit = _load("web_expert_edit", WEB_DIR / "expert_edit.py")
 model_admin = _load("web_model_admin", WEB_DIR / "model_admin.py")
 staffing_edit = _load("web_staffing_edit", WEB_DIR / "staffing_edit.py")
 assessment = _load("web_assessment", WEB_DIR / "assessment.py")
+release = _load("web_release", WEB_DIR / "release.py")  # 版本形态：镜像看仓库，源码看 git
 
 EXPERT_SERVICE_URL = os.getenv("EXPERT_SERVICE_URL", "http://127.0.0.1:8765").rstrip("/")
 API_KEY_ENV = "INVESTMENT_SYSTEM_API_KEY"
@@ -64,6 +65,7 @@ DUTY = {
 }
 
 app = FastAPI(title="one-company web-gateway", version="2.0.0")
+release.VERSION_FALLBACK = app.version
 
 @app.middleware("http")
 async def no_cache(request, call_next):
@@ -526,12 +528,16 @@ def project_investigations(project_id: str) -> list[dict[str, Any]]:
             continue
         conclusion = ""
         confidence = None
+        evidence: list[str] = []
+        proposed: dict[str, Any] = {}
         if row.get("result_json"):
             try:
                 result = json.loads(row["result_json"])
                 conclusion = str(result.get("conclusion", ""))
                 confidence = result.get("confidence")
-            except ValueError:
+                evidence = [str(x) for x in (result.get("evidence") or [])]
+                proposed = result.get("proposed_change") or {}
+            except (ValueError, TypeError):
                 pass
         out.append(
             {
@@ -540,6 +546,8 @@ def project_investigations(project_id: str) -> list[dict[str, Any]]:
                 "status": row["status"],
                 "conclusion": conclusion,
                 "confidence": confidence,
+                "evidence": evidence,
+                "proposed_change": proposed,
                 "created_at": row["created_at"],
             }
         )
@@ -1191,6 +1199,43 @@ def assessment_clear_override(project_id: str, expert_id: str, body: dict[str, A
         )
     except assessment.EditError as exc:
         raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+# ---------- 设置：版本与常规信息 ----------
+# 形态判断在 release.py：容器里比镜像标签里的 commit，本机比 git 远端。
+
+
+@app.get("/api/system/version")
+def system_version() -> dict[str, Any]:
+    """当前版本、远端是否有新版本。只查询，不改任何文件；整包缓存 60 秒。"""
+    return release.snapshot()
+
+
+@app.post("/api/system/version/refresh")
+def system_version_refresh() -> dict[str, Any]:
+    """检查更新：绕过缓存，重新问镜像仓库（或 git 远端）。"""
+    return release.snapshot(force=True)
+
+
+@app.post("/api/system/update")
+def system_update(body: dict[str, Any]) -> dict[str, Any]:
+    """确认后更新。
+
+    镜像模式容器改不了自己的镜像：返回宿主机要执行的命令；配了更新钩子才代为触发。
+    源码模式做快进合并，有本地改动时拒绝，避免覆盖手工修改。
+    """
+    try:
+        result = release.apply(str(body.get("confirm", "")))
+    except ValueError:
+        raise HTTPException(400, detail={"code": "CONFIRM_REQUIRED", "message": "请输入 UPDATE 确认"}) from None
+    if result.get("status") == "blocked":
+        raise HTTPException(
+            409,
+            detail={"code": "LOCAL_CHANGES", "message": result["message"], "files": result.get("files", [])},
+        )
+    if result.get("status") == "error":
+        raise HTTPException(502, detail={"code": "UPDATE_FAILED", "message": result["message"]})
+    return result
 
 
 app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")

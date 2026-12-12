@@ -1,0 +1,99 @@
+name: aiemployee
+
+# 镜像一改，控制台「设置 → 版本」里的检查更新就比对这个 tag 的镜像标签。
+x-image: &image "${AIEMPLOYEE_IMAGE:-ghcr.io/18696114310/aiemployee:latest}"
+
+# 定义层与运行数据都挂卷：镜像更新只换代码，专家卡、注册表、排班、项目不动。
+# 卷第一次创建时从镜像内容播种，之后一直沿用。
+x-defs: &defs
+  - data:/data
+  - experts:/app/06-experts
+  - registry:/app/07-assets/registry
+  - sop:/app/07-assets/sop
+  - memory:/app/07-assets/memory
+  - policies:/app/07-assets/policies
+  - positions:/app/07-assets/positions
+  - skills:/app/07-assets/skills
+  - staffing:/app/08-staffing
+  - projects:/app/10-projects
+  - out:/app/output
+
+services:
+  web:
+    image: *image
+    build:
+      context: .
+      args:
+        APP_VERSION: ${AIEMPLOYEE_VERSION:-dev}
+        APP_COMMIT: ${AIEMPLOYEE_COMMIT:-dev}
+        APP_BUILD_TIME: ${AIEMPLOYEE_BUILD_TIME:-}
+        APP_IMAGE_REF: ${AIEMPLOYEE_IMAGE:-ghcr.io/18696114310/aiemployee:latest}
+    container_name: aiemployee-web
+    restart: unless-stopped
+    ports:
+      - "${AIEMPLOYEE_PORT:-8000}:8000"
+    env_file:
+      - .env
+    environment:
+      # 覆盖镜像里的默认值，让容器知道自己在哪个 tag 上，才能比出新镜像
+      APP_IMAGE: ${AIEMPLOYEE_IMAGE:-ghcr.io/18696114310/aiemployee:latest}
+      AIEMPLOYEE_DATA_DIR: /data
+      EXPERT_SERVICE_URL: http://expert:8765
+    volumes: *defs
+    depends_on:
+      - expert
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;(lambda r: r)(urllib.request.urlopen('http://127.0.0.1:8000/api/projects', timeout=4))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
+
+  # 专家服务：控制台转发 /investigate 用。模型地址与密钥从 .env 读。
+  expert:
+    image: *image
+    container_name: aiemployee-expert
+    restart: unless-stopped
+    command:
+      [
+        "uvicorn", "api:app",
+        "--host", "0.0.0.0", "--port", "8765",
+        "--app-dir", "07-assets/services/expert-service",
+      ]
+    env_file:
+      - .env
+    environment:
+      AIEMPLOYEE_DATA_DIR: /data
+    volumes: *defs
+    expose:
+      - "8765"
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
+
+  # 可选：没人点「更新」也能自己跟新镜像。启用方式：
+  #   1) .env 里写 APP_AUTO_UPDATE=true
+  #   2) docker compose --profile auto up -d
+  # 它每 10 分钟看一次带上面那个 label 的容器，有新版就拉下来重建。
+  updater:
+    image: containrrr/watchtower:1.7.1
+    container_name: aiemployee-updater
+    profiles: ["auto"]
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: --interval 600 --label-enable --cleanup
+
+volumes:
+  data:
+  experts:
+  registry:
+  sop:
+  memory:
+  policies:
+  positions:
+  skills:
+  staffing:
+  projects:
+  out:

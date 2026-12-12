@@ -3,12 +3,21 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 // detail 可能是对象（{code,message}）也可能是字符串（405/404 的 "Method Not Allowed"）
 const errText = (d) => typeof d === 'string' ? d : (d?.code || d?.message || '未知');
 const api = (url, options) => fetch(url, options).then((r) => r.json());
+// 只读接口轻量缓存：切 tab 时定义层数据（目录/SOP/资产/模型）不必每次重拉。
+// 只缓存纯 GET；任何写操作（post/send/fetch POST）都会整体清掉。
+const getCache = new Map();
+function cachedApi(url, ttl = 15000) {
+  const hit = getCache.get(url);
+  if (hit && Date.now() - hit.at < ttl) return Promise.resolve(hit.value);
+  return api(url).then((v) => { getCache.set(url, { at: Date.now(), value: v }); return v; });
+}
+function clearApiCache() { getCache.clear(); }
 const post = (url, body) => api(url, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-});
+}).then((v) => { clearApiCache(); return v; });
 const send = (url, method, body) => api(url, {
   method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-});
+}).then((v) => { clearApiCache(); return v; });
 
 let projectId = null;
 let currentTab = 'overview';
@@ -47,7 +56,7 @@ const KIND_ICON = { expert: '◈', skill: '◐', memory: '▤', sop: '≡', tool
 const STATUS_TEXT = { busy: '任务中', idle: '空闲', off: '休息' };
 const OPERATOR = 'Owner';
 
-const ICON = { overview: '▦', staff: '♟', flows: '⇄', assets: '◫', models: '◈', gates: '⛭', investigations: '⌕', tasks: '✓', audit: '⛨' };
+const ICON = { overview: '▦', staff: '♟', flows: '⇄', assets: '◫', models: '◈', gates: '⛭', investigations: '⌕', tasks: '✓', audit: '⛨', settings: '⚙' };
 
 function fmtNum(n) {
   const v = Number(n) || 0;
@@ -85,10 +94,13 @@ function navHtml(busyCount, taskCount) {
       ['models', '模型', ''],
     ]],
     ['运行', [
-      ['gates', '闸门', window.__gateBlocked ? String(window.__gateBlocked) : ''],
+      ['gates', '规则', window.__gateBlocked ? String(window.__gateBlocked) : ''],
       ['investigations', '调研', ''],
       ['tasks', '任务', taskCount ? String(taskCount) : ''],
       ['audit', '例外', busyCount ? String(busyCount) : ''],
+    ]],
+    ['设置', [
+      ['settings', '常规与版本', ''],
     ]],
   ];
   return groups.map(([cap, items]) => `<div class="nav-group"><p class="nav-cap">${cap}</p>${items.map(([id, label, count]) => `
@@ -143,12 +155,16 @@ function renderProjectMenu() {
 }
 
 async function renderProject() {
-  const p = await api(`/api/projects/${encodeURIComponent(projectId)}`);
+  const pid = encodeURIComponent(projectId);
+  // 项目基础信息 + 流程 + 任务三项并行；项目定义层用缓存，流程/任务要实时所以直连。
+  const [p, flows, tasks] = await Promise.all([
+    cachedApi(`/api/projects/${pid}`),
+    api(`/api/projects/${pid}/flows`).catch(() => []),
+    api(`/api/projects/${pid}/tasks`).catch(() => []),
+  ]);
   if (p.detail && p.detail.code) { $('main').innerHTML = '<p class="empty-line">项目不存在</p>'; return; }
   currentProject = p;
-  const flows = await api(`/api/projects/${encodeURIComponent(projectId)}/flows`).catch(() => []);
   window.__flowBusy = flows.filter((f) => f.status === 'in_progress').length;
-  const tasks = await api(`/api/projects/${encodeURIComponent(projectId)}/tasks`).catch(() => []);
   window.__taskPending = tasks.filter((t) => t.status === 'in_progress' || t.status === 'review_pending').length;
   $('crumb-current').textContent = p.name;
   renderNav();
@@ -159,10 +175,11 @@ async function renderProject() {
     flows: ['流程台', '多流程并发 · 人编排，每一步由人派发与推进'],
     assets: ['资产库', '专家 / 技能 / 记忆 / SOP / tool 分层清单'],
     models: ['模型管理', '中文名与关键参数 · 选默认、启停、给专家分配'],
-    gates: ['闸门与触发', '频率、阈值、熔断与触发条件 · 阈值改定义层 yaml 即时生效'],
-    investigations: ['调研', 'POST /investigate 产生的结构化结论'],
-    tasks: ['任务', '队列任务与状态流转、peer-review 闸门'],
-    audit: ['例外', 'append-only 审计与质疑记录'],
+    gates: ['规则', '频率、阈值、熔断与触发条件 · 阈值写进定义层 yaml 即时生效'],
+    investigations: ['调研', '专家给出过什么结论、依据是什么、能不能用'],
+    tasks: ['任务', '队列任务与状态流转、完成后的复核'],
+    audit: ['例外', '谁在什么时候改了什么、是否经过授权'],
+    settings: ['设置', '常规偏好与版本更新'],
   };
   const [title, desc] = titles[currentTab] || ['', ''];
   $('main').innerHTML = `
@@ -179,6 +196,7 @@ async function renderTab() {
     overview: renderOverview, staff: renderStaff, flows: renderFlows, assets: renderAssets,
     models: renderModels, gates: renderGates,
     investigations: renderInvestigations, tasks: renderTasks, audit: renderAudit,
+    settings: renderSettings,
   };
   await (map[currentTab] || renderOverview)();
 }
@@ -188,7 +206,7 @@ async function renderOverview() {
   const pid = encodeURIComponent(projectId);
   const p = currentProject;
   const [staff, flows, tasks, gates, investigations] = await Promise.all([
-    api(`/api/projects/${pid}/staff`).catch(() => []),
+    cachedApi(`/api/projects/${pid}/staff`).catch(() => []),
     api(`/api/projects/${pid}/flows`).catch(() => []),
     api(`/api/projects/${pid}/tasks`).catch(() => []),
     api(`/api/projects/${pid}/gates`).catch(() => ({ experts: [], events: [], counts: {} })),
@@ -210,7 +228,7 @@ async function renderOverview() {
   const focus = [
     ['待裁决任务 · major', `${reviewPending} 项 peer-review 等你裁决`, reviewPending, 'fi-rose'],
     ['阻塞任务 · critical', `${blocked} 项任务被阻塞待处理`, blocked, 'fi-amber'],
-    ['闸门拦截 / 熔断', `累计 ${gateBlocked} 次拦截 · ${breaker} 位熔断`, gateBlocked + breaker, 'fi-violet'],
+    ['规则拦截 / 熔断', `累计 ${gateBlocked} 次拦截 · ${breaker} 位熔断`, gateBlocked + breaker, 'fi-violet'],
   ].map(([k, d, v, cls]) => `<div class="focus-item ${cls}"><span class="fi-body"><span class="fi-k">${k}</span><span class="fi-d">${esc(d)}</span></span><b class="fi-v num">${v}</b></div>`).join('');
   const focusCount = reviewPending + blocked + gateBlocked + breaker;
 
@@ -220,7 +238,7 @@ async function renderOverview() {
     ['运行中任务', running, '个', 'flows 实时', 'c2', '⇄'],
     ['Token 消耗', fmtNum(totalTokens), '', 'KPI 聚合', 'c4', '◈'],
     ['待处理变数', reviewPending + blocked, '项', 'review + blocked', 'c7', '⚑'],
-    ['待审闸门', reviewPending, '项', '需你裁决', 'c3', '⛭'],
+    ['待复核任务', reviewPending, '项', '需你裁决', 'c3', '⛭'],
     ['任务达成率', tasks.length ? pct(doneTasks, tasks.length) : '—', tasks.length ? '%' : '', '已完成 / 总任务', 'c6', '✓'],
   ];
   const kpis = kpiData.map(([lab, val, unit, foot, cls, icon], i) => `<div class="kpi"><div class="top"><span class="lab">${lab}</span><span class="ki ${cls}">${icon}</span></div>
@@ -230,7 +248,7 @@ async function renderOverview() {
   const hRow = (name, a, b, color) => `<div class="hrow"><span class="hname">${name}</span><span class="hbar"><i style="width:${pct(a, b)}%;background:${color}"></i></span><span class="hval num">${pct(a, b)}</span></div>`;
   const dims = [
     hRow('任务达成', doneTasks, tasks.length, 'var(--accent)'),
-    hRow('闸门正常', members.length - breaker - soft, members.length, 'var(--info)'),
+    hRow('规则正常', members.length - breaker - soft, members.length, 'var(--info)'),
     hRow('在岗就绪', members.length - p.summary.busy, members.length, 'var(--purple)'),
     hRow('调用活跃', members.filter((m) => num(m.kpi.calls) > 0).length, members.length, 'var(--success)'),
   ].join('');
@@ -293,7 +311,7 @@ async function renderOverview() {
     </div>`;
 }
 
-/* ---------- 闸门与触发 ---------- */
+/* ---------- 规则与触发 ---------- */
 const GATE_STATE = {
   ok: ['正常', 'ok'], soft: ['预警', 'warn'], hit: ['命中', 'danger'],
   off: ['停用', 'off'], open: ['未设阈值', 'off'],
@@ -301,6 +319,42 @@ const GATE_STATE = {
 const VERDICT_TEXT = { soft: '预警放行', hard: '已拦下', breaker: '熔断' };
 const VERDICT_NAME = { soft: '预警', hard: '硬拦', breaker: '熔断' };
 const GATE_DOT = { ok: 'idle', soft: 'off', hit: 'danger', off: 'off', open: 'off' };
+
+// 规则改版：按“保护什么”分组，每条给人话说明。key 用规则的稳定 id。
+const RULE_GROUPS = [
+  { title: '调用频率', sub: '防止短时间内被反复调用', ids: ['min_interval', 'call_rate_minute', 'call_rate_hour'] },
+  { title: '预算用量', sub: 'token 花超之前先预警、到顶就拦', ids: ['token_hour', 'token_day', 'token_month', 'token_soft'] },
+  { title: '异常与熔断', sub: '连续出错时让专家停下来冷静', ids: ['consecutive_errors', 'breaker_cooldown'] },
+  { title: '重复派单', sub: '同一问题别反复问同一个人', ids: ['repeat_fingerprint'] },
+];
+const RULE_NAME = {
+  min_interval: '两次派单间隔', call_rate_minute: '每分钟调用次数', call_rate_hour: '每小时调用次数',
+  token_hour: '每小时 token', token_day: '每日 token', token_month: '每月 token', token_soft: '预算预警线',
+  consecutive_errors: '连续失败熔断', breaker_cooldown: '熔断冷却期', repeat_fingerprint: '重复派单拦截',
+};
+const RULE_PLAIN = {
+  min_interval: (r) => (r.threshold_text === '不限'
+    ? '两次派单间隔不设限'
+    : `两次派单间隔不足 ${r.threshold_text} 就拦`),
+  call_rate_minute: (r) => `1 分钟内超过 ${r.threshold_text} 次就拦下来`,
+  call_rate_hour: (r) => `1 小时内超过 ${r.threshold_text} 次就拦下来`,
+  token_hour: (r) => `1 小时 token 超过 ${r.threshold_text} 就拦下来`,
+  token_day: (r) => `1 天 token 超过 ${r.threshold_text} 就拦下来`,
+  token_month: (r, l, c) => {
+    const u = (c.usage || {}).month || {};
+    const used = u.calls ? ` · 本月已用 ${fmtNum(u.calls)} 次 / ${fmtNum(u.tokens)} token` : '';
+    if (!r.threshold_text || r.threshold_text === '不限') return `每月 token 不设上限，只记录用量${used}`;
+    return `1 月 token 超过 ${r.threshold_text} 就拦下来${used}`;
+  },
+  token_soft: (r) => {
+    const n = Number(r.threshold_text);
+    const pct = Number.isFinite(n) ? `${Math.round(n * 100)}%` : r.threshold_text;
+    return `用到硬上限的 ${pct} 先预警，不拦`;
+  },
+  consecutive_errors: (r) => `连续失败 ${r.threshold_text} 次就熔断该专家`,
+  breaker_cooldown: (r, l) => `熔断后 ${l.cooldown_s ?? 300} 秒内一律不放行`,
+  repeat_fingerprint: (r) => `1 小时内同问题重复派单超过 ${r.threshold_text} 次就拦`,
+};
 
 const LIMIT_FIELDS = [
   ['min_interval_s', '同一专家两次派单最小间隔（秒）'],
@@ -318,53 +372,192 @@ const LIMIT_FIELDS = [
 let gateExpert = null;
 let gateDraft = null;
 
-async function renderGates() {
-  const proj = encodeURIComponent(projectId);
-  const data = await api(`/api/projects/${proj}/gates`);
-  if (data.detail && data.detail.code) { $('tab-body').innerHTML = '<p class="empty-line">读取失败</p>'; return; }
-  const trig = await api('/api/triggers').catch(() => ({ enabled: false, rules: [] }));
-  const experts = data.experts || [];
-  const events = data.events || [];
-  const counts = data.counts || { blocked: 0, warned: 0, breaker: 0, soft: 0 };
-  window.__gateBlocked = counts.blocked;
+// ---------- 规则页：左栏选人、右栏看规则 ----------
+// 切专家只拉这一位专家的规则单（约 90ms），gates/triggers 走 10 秒缓存，
+// 不再每次点击都把整页重拉一遍（原来 gates 单项就要 ~780ms）。
+const GATE_TTL = 10000;
+let gateCache = { project: '', at: 0, data: null, trig: null };
+let gateQuery = '';
+let gateOnlyAlert = false;
+let gateReqSeq = 0;
 
-  if (!experts.length) {
-    $('tab-body').innerHTML = '<div class="card"><p class="empty-line">这个项目还没有在岗专家，闸门暂不适用。</p></div>';
-    return;
+function gateBlockedOf(events) {
+  const out = {};
+  for (const e of events || []) {
+    if (e.verdict === 'hard' || e.verdict === 'breaker') out[e.expert] = (out[e.expert] || 0) + 1;
   }
-  if (!gateExpert || !experts.some((e) => e.expert === gateExpert)) gateExpert = experts[0].expert;
+  return out;
+}
 
-  const rulesData = await api(`/api/gates/rules?expert=${encodeURIComponent(gateExpert)}&project=${proj}`)
+// 排序与“异常”判定都看这四档：熔断 → 预警 → 有被拦记录 → 其余。
+// 有被拦记录但尚未熔断的，仍然是用户最该先看到的，所以排在正常前面。
+function gateScore(e, blockedBy) {
+  if (e.state === 'breaker') return 0;
+  if (e.state === 'soft') return 1;
+  return (blockedBy[e.expert] || 0) > 0 ? 2 : 3;
+}
+
+function gateSorted(experts, events) {
+  const blockedBy = gateBlockedOf(events);
+  return experts.slice().sort((a, b) => gateScore(a, blockedBy) - gateScore(b, blockedBy)
+    || String(a.name || a.expert).localeCompare(String(b.name || b.expert), 'zh'));
+}
+
+async function loadGatePack(force) {
+  const cached = gateCache.data && gateCache.project === projectId
+    && Date.now() - gateCache.at < GATE_TTL;
+  if (cached && !force) return gateCache;
+  const proj = encodeURIComponent(projectId);
+  const [data, trig] = await Promise.all([
+    api(`/api/projects/${proj}/gates`),
+    api('/api/triggers').catch(() => ({ enabled: false, rules: [] })),
+  ]);
+  gateCache = { project: projectId, at: Date.now(), data, trig };
+  return gateCache;
+}
+
+const gateRulesCache = new Map();
+
+function fetchGateRules(useCache) {
+  const key = `${projectId}|${gateExpert}`;
+  const hit = gateRulesCache.get(key);
+  if (useCache !== false && hit && Date.now() - hit.at < GATE_TTL) return Promise.resolve(hit.data);
+  const proj = encodeURIComponent(projectId);
+  const expert = gateExpert;
+  return api(`/api/gates/rules?expert=${encodeURIComponent(expert)}&project=${proj}`)
+    .then((data) => {
+      gateRulesCache.set(key, { at: Date.now(), data });
+      return data;
+    })
     .catch(() => ({ views: [], enabled: false, limits: { defaults: {} } }));
-  const views = rulesData.views || [];
-  const current = experts.find((e) => e.expert === gateExpert) || {};
+}
 
-  const [stateLabel, stateCls] = GATE_STATE[current.state] || ['正常', 'ok'];
-  const cd = current.cooldown_remaining_s ? ` · 剩 ${current.cooldown_remaining_s}s` : '';
-  const l = current.limits || {};
-  const u = current.usage || {};
-  const soft = Number(current.soft_ratio || 0.8);
+function invalidateGateCaches() {
+  gateCache = { project: '', at: 0, data: null, trig: null };
+  gateRulesCache.clear();
+}
 
-  const expertTabs = experts.map((e) => `<button class="etab ${e.expert === gateExpert ? 'on' : ''}" data-gate-expert="${esc(e.expert)}">
-    ${esc(e.name || e.expert)}${e.state === 'breaker' ? ' <span class="tag danger">熔断</span>' : ''}</button>`).join('');
+function gateNavListHtml(experts, events) {
+  const blockedBy = gateBlockedOf(events);
+  const q = (gateQuery || '').trim().toLowerCase();
+  const list = gateSorted(experts, events)
+    .filter((e) => (!gateOnlyAlert || gateScore(e, blockedBy) < 3)
+      && (!q || `${e.name || ''} ${e.expert}`.toLowerCase().includes(q)));
 
-  const ruleRows = views.map((r) => {
-    const [label, cls] = GATE_STATE[r.state] || ['正常', 'ok'];
-    const pct = Math.min(100, Math.round((r.ratio || 0) * 100));
-    const barCls = r.state === 'hit' ? 'danger' : (r.state === 'soft' ? 'warn' : '');
-    const meter = (r.state === 'off' || r.state === 'open')
-      ? `<span class="rule-val muted">${r.state === 'open' ? '不限' : '已停用'}</span>`
-      : `<div class="rule-bar"><i class="${barCls}" style="width:${pct}%"></i></div>
-         <span class="rule-val">${esc(r.called)} / ${esc(r.threshold_text)}</span>`;
-    return `<div class="rule-row ${r.enabled ? '' : 'is-off'}">
-      <span class="dot ${GATE_DOT[r.state] || 'idle'}"></span>
-      <div class="rule-main"><span class="rule-id">${esc(r.id)}</span><span class="rule-desc">${esc(r.desc)}</span></div>
-      <span class="rule-expr">${esc(r.expr)}</span>
-      <span class="rule-meter">${meter}</span>
-      <span class="tag ${cls}">${label}</span>
-      <span class="rule-verdict">${esc(VERDICT_NAME[r.verdict] || r.verdict)}</span>
-    </div>`;
+  const rows = list.map((e) => {
+    const n = blockedBy[e.expert] || 0;
+    return `<button class="gn-row ${e.expert === gateExpert ? 'on' : ''}" data-gate-expert="${esc(e.expert)}" title="${esc(e.expert)}">
+      <span class="dot ${GATE_DOT[e.state] || 'idle'}"></span>
+      <span class="gn-txt"><span class="gn-name">${esc(e.name || e.expert)}</span><span class="gn-id">${esc(e.expert)}</span></span>
+      ${n ? `<span class="gn-n">${n}</span>` : ''}
+    </button>`;
   }).join('');
+
+  return `<div class="gn-list">${rows || '<p class="empty-line">没有匹配的专家</p>'}</div>
+    <div class="gn-foot"><span>异常置顶</span><span>${list.length} 位</span></div>`;
+}
+
+function gateNavHeadHtml(experts, events) {
+  const blockedBy = gateBlockedOf(events);
+  const alertCount = experts.filter((e) => gateScore(e, blockedBy) < 3).length;
+  return `<div class="gn-head">
+      <div class="gn-title"><span>在岗专家</span><span class="gn-count">${experts.length}</span></div>
+      <input id="gate-search" class="gn-search" placeholder="搜索专家" value="${esc(gateQuery)}" autocomplete="off" />
+      <div class="gn-filter">
+        <button class="gn-tab ${gateOnlyAlert ? '' : 'on'}" data-gate-filter="all">全部</button>
+        <button class="gn-tab ${gateOnlyAlert ? 'on' : ''}" data-gate-filter="alert">只看异常${alertCount ? ' ' + alertCount : ''}</button>
+      </div>
+    </div>`;
+}
+
+function gateRulesHtml(views, current, enabled) {
+  const byId = Object.fromEntries(views.map((r) => [r.id, r]));
+  const groups = RULE_GROUPS.map((g) => {
+    const rows = g.ids.map((id) => {
+      const r = byId[id];
+      if (!r) return '';
+      const [label, cls] = GATE_STATE[r.state] || ['正常', 'ok'];
+      const isOff = !r.enabled || r.state === 'off' || r.state === 'open';
+      const pct = Math.min(100, Math.round((r.ratio || 0) * 100));
+      const barCls = r.state === 'hit' ? 'danger' : (r.state === 'soft' ? 'warn' : '');
+      const plain = (RULE_PLAIN[r.id] || (() => r.desc || r.id))(r, current.limits || {}, current);
+      const withBar = String(id).startsWith('token_');
+      const meter = isOff
+        ? `<div class="gr-meter"><span class="gr-val muted">${r.state === 'open' ? '不限' : '已停用'}</span></div>`
+        : `<div class="gr-meter">
+             ${withBar ? `<div class="gr-bar"><i class="${barCls}" style="width:${pct}%"></i></div>` : ''}
+             <span class="gr-val">${esc(r.called)} / ${esc(r.threshold_text)}</span>
+           </div>`;
+      return `<div class="gr-row ${r.enabled ? '' : 'is-off'}">
+        <div class="gr-main">
+          <div class="gr-name">${esc(plain)}</div>
+          <div class="gr-sub"><span class="rule-id">${esc(r.id)}</span> · 触发后${esc(VERDICT_NAME[r.verdict] || '拦截')}</div>
+        </div>
+        ${meter}
+        <span class="tag ${cls}">${label}</span>
+      </div>`;
+    }).join('');
+    if (!rows) return '';
+    return `<div class="gr-group"><div class="gr-cap">${esc(g.title)}</div>${rows}</div>`;
+  }).join('');
+  return `<div class="card gate-rules">
+    <div class="card-head">
+      <h2>规则清单</h2>
+      <span class="hint">${enabled ? '规则已启用' : '规则已停用'} · 改动先跑模拟再落盘</span>
+    </div>
+    ${groups || '<p class="empty-line">还没有规则</p>'}
+    <div class="rule-foot">
+      <button id="gate-edit" class="btn primary">改规则与阈值</button>
+      <span class="hint">确认会拦几次后，填 Owner 授权编号落盘</span>
+    </div>
+  </div>`;
+}
+
+function gateMainHtml(pack, rulesData) {
+  const experts = pack.data.experts || [];
+  const events = pack.data.events || [];
+  const counts = pack.data.counts || { blocked: 0, warned: 0, breaker: 0, soft: 0 };
+  const views = rulesData.views || [];
+  const current = experts.find((e) => e.expert === gateExpert) || experts[0] || {};
+  const [stateLabel, stateCls] = GATE_STATE[current.state] || ['正常', 'ok'];
+  const cdMin = current.cooldown_remaining_s ? Math.ceil(current.cooldown_remaining_s / 60) : 0;
+  const blockedBy = gateBlockedOf(events);
+  const mine = blockedBy[current.expert] || 0;
+  const enabledCount = views.filter((r) => r.enabled).length;
+
+  const hero = `<div class="card gate-hero">
+    <div class="gh-top">
+      <span class="gh-name">${esc(current.name || gateExpert)}</span>
+      <span class="tag ${stateCls}">${stateLabel}</span>
+      <span class="gh-id">${esc(current.expert || gateExpert)}</span>
+      <span class="gh-hint">规则 ${enabledCount}/${views.length} 条 · 判定 gates.yaml / 数值 limits.yaml</span>
+    </div>
+    <div class="gh-facts">
+      <span><span class="dot ${GATE_DOT[current.state] || 'idle'}"></span>连续失败 <b>${Number(current.consecutive_errors) || 0}</b> 次</span>
+      ${cdMin ? `<span>冷却剩余 <b>${cdMin}</b> 分钟</span>` : ''}
+      <span>最近被拦 <b class="${mine ? 'gh-neg' : ''}">${mine}</b> 次</span>
+    </div>
+    <div class="gh-proj">
+      <span class="gh-proj-cap">本项目</span>
+      <span>被拦 <b>${counts.blocked || 0}</b></span>
+      <span>预警 <b>${counts.warned || 0}</b></span>
+      <span>熔断 <b>${counts.breaker || 0}</b></span>
+      <span class="gh-proj-hint">全项目 · 不随选人变化</span>
+    </div>
+  </div>`;
+
+  const mineEvents = events.filter((e) => e.expert === current.expert);
+  const topEvent = mineEvents.find((e) => e.verdict === 'hard' || e.verdict === 'breaker') || mineEvents[0];
+  let alert = '';
+  if (topEvent) {
+    const td = topEvent.detail || {};
+    const soft = topEvent.verdict === 'soft';
+    const wait = td.retry_after_s ? ` · 建议约 ${Math.ceil(td.retry_after_s / 60)} 分钟后重试` : '';
+    alert = `<div class="gate-alert ${soft ? 'soft' : ''}">
+      <span class="ga-dot"></span>
+      <div><b>${soft ? '最近有预警' : `最近被拦 ${mine} 次`}</b><span class="muted"> · ${esc(td.why || topEvent.code || '')}${esc(wait)}</span></div>
+    </div>`;
+  }
 
   const eventRows = events.map((e) => {
     const cls = e.verdict === 'soft' ? 'warn' : 'danger';
@@ -378,7 +571,13 @@ async function renderGates() {
     </div>`;
   }).join('');
 
-  const ruleRowsTrig = (trig.rules || []).map((r) => {
+  return `${hero}${alert}${gateRulesHtml(views, current, rulesData.enabled)}
+    <div class="card"><div class="card-head"><h2>最近被拦与预警</h2><span class="hint">gate_events · 被拦的请求不进幂等账本</span></div>
+      ${eventRows || '<p class="empty-line">还没有触发过规则</p>'}</div>`;
+}
+
+function gateTriggerCard(trig) {
+  const rows = (trig.rules || []).map((r) => {
     const cond = (r.conditions || []).map((c) => `${c.field} ${c.op} ${c.value}`).join(' · ') || '无条件';
     const when = r.kind === 'schedule' ? `定时 ${r.cron || ''}` : `事件 ${r.event || ''}`;
     return `<div class="event-row">
@@ -387,49 +586,149 @@ async function renderGates() {
       <span class="faint">${esc(r.last ? r.last.status : '未运行')}</span>
     </div>`;
   }).join('');
+  return `<div class="card"><div class="card-head"><h2>触发规则</h2><span class="hint">${trig.enabled ? '总开关已开' : '总开关关闭 · 改 triggers.yaml 的 enabled'}</span></div>
+      ${rows || '<p class="empty-line">还没有规则</p>'}</div>`;
+}
 
-  const usageBars = [
-    ['今日 token', (u.day || {}).tokens || 0, l.max_tokens_per_day],
-    ['本月 token', (u.month || {}).tokens || 0, l.max_tokens_per_month],
-    ['本小时 token', (u.hour || {}).tokens || 0, l.max_tokens_per_hour],
-  ].map(([label, used, limit]) => `<div class="alloc-row"><span>${label}</span>${gateBar(used, limit, soft)}</div>`).join('');
-
-  $('tab-body').innerHTML = `
-    <div class="stats">
-      ${statCard('被拦次数', counts.blocked, '次', 'warn-b', '⛔')}
-      ${statCard('预警次数', counts.warned, '次', 'info-b', '◔')}
-      ${statCard('熔断中', counts.breaker, '人', 'accent-b', '◷')}
-      ${statCard('规则', views.filter((r) => r.enabled).length, `/ ${views.length}`, '', '⛭')}
+function gateSkeleton() {
+  const rows = '<div class="sk-row"><span class="sk-dot"></span><span class="sk-lines"><i style="width:64%"></i><i style="width:40%"></i></span></div>'.repeat(6);
+  const lines = '<div class="sk-line" style="width:100%;margin-top:12px"></div>'.repeat(4);
+  return `<div class="gate-split">
+    <aside class="card gate-nav">
+      <div class="gn-head">
+        <div class="gn-title"><span>在岗专家</span><span class="gn-count">–</span></div>
+        <div class="sk-bar" style="margin:9px 0 7px"></div>
+        <div class="sk-bar"></div>
+      </div>
+      <div class="gn-list">${rows}</div>
+    </aside>
+    <div class="gate-main" id="gate-main">
+      <div class="card gate-hero">
+        <div class="sk-line" style="width:32%"></div>
+        <div class="sk-line" style="width:58%;margin-top:11px"></div>
+        <div class="sk-line" style="width:72%;margin-top:11px"></div>
+      </div>
+      <div class="card">
+        <div class="sk-line" style="width:22%"></div>${lines}
+      </div>
+      <p class="sk-tip">正在读取规则与用量…</p>
     </div>
-    <div class="card gate-card">
-      <div class="card-head">
-        <h2>闸门规则</h2>
-        <span class="hint">${rulesData.enabled ? '总闸启用' : '总闸已关'} · 判定住 gates.yaml，数值住 limits.yaml，改完即时生效</span>
-      </div>
-      <div class="expert-tabs">${expertTabs}</div>
-      <div class="gate-brief">
-        <span class="tag ${stateCls}">${stateLabel}${cd}</span>
-        <span class="faint">${esc(current.name || gateExpert)} · 连续失败 ${current.consecutive_errors || 0}</span>
-      </div>
-      ${usageBars}
-      <div class="rule-head"><span></span><span>规则</span><span>判定式</span><span>当前 / 阈值</span><span>状态</span><span>级别</span></div>
-      ${ruleRows || '<p class="empty-line">还没有规则</p>'}
-      <div class="rule-foot">
-        <button id="gate-edit" class="btn primary">改规则与阈值</button>
-        <span class="hint">改动先跑模拟，确认会拦几次，再填 Owner 授权编号落盘</span>
-      </div>
-    </div>
-    <div class="card"><div class="card-head"><h2>最近被拦与预警</h2><span class="hint">gate_events · 被拦的请求不进幂等账本</span></div>
-      ${eventRows || '<p class="empty-line">还没有触发过闸门</p>'}</div>
-    <div class="card"><div class="card-head"><h2>触发规则</h2><span class="hint">${trig.enabled ? '总开关已开' : '总开关关闭 · 改 triggers.yaml 的 enabled'}</span></div>
-      ${ruleRowsTrig || '<p class="empty-line">还没有规则</p>'}</div>`;
+  </div>`;
+}
 
-  $('tab-body').querySelectorAll('[data-gate-expert]').forEach((b) => b.addEventListener('click', () => {
-    gateExpert = b.dataset.gateExpert;
-    renderGates();
-  }));
+function refreshGateNavDyn() {
+  const dyn = $('gate-nav-dyn');
+  if (!dyn) return;
+  const experts = (gateCache.data || {}).experts || [];
+  const events = (gateCache.data || {}).events || [];
+  dyn.innerHTML = gateNavListHtml(experts, events);
+  bindGateNav();
+}
+
+// 列表项会随搜索/筛选重建，每次只绑新生成的按钮
+function bindGateNav() {
+  document.querySelectorAll('[data-gate-expert]').forEach((b) => {
+    b.addEventListener('click', () => switchGateExpert(b.dataset.gateExpert));
+  });
+}
+
+// 搜索与筛选在固定头部，只绑一次，避免重复触发
+function bindGateHead() {
+  const search = $('gate-search');
+  if (search) {
+    search.addEventListener('input', () => {
+      gateQuery = search.value;
+      refreshGateNavDyn();
+    });
+  }
+  document.querySelectorAll('[data-gate-filter]').forEach((b) => {
+    b.addEventListener('click', () => {
+      gateOnlyAlert = b.dataset.gateFilter === 'alert';
+      document.querySelectorAll('[data-gate-filter]').forEach((x) => {
+        x.classList.toggle('on', x.dataset.gateFilter === (gateOnlyAlert ? 'alert' : 'all'));
+      });
+      refreshGateNavDyn();
+    });
+  });
+}
+
+function bindGateEdit(rulesData) {
   const edit = $('gate-edit');
   if (edit) edit.addEventListener('click', () => openGateEditor(rulesData));
+}
+
+// 切人：只重绘右栏，左栏选中态就地更新，去掉整页重拉
+async function switchGateExpert(id) {
+  if (id === gateExpert) return;
+  gateExpert = id;
+  window.__gateExpert = id;
+  const seq = ++gateReqSeq;
+  document.querySelectorAll('[data-gate-expert]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.gateExpert === id);
+  });
+  const main = $('gate-main');
+  // 90ms 左右就回来的话不闪遮罩，超过 150ms 才提示“载入中”
+  const timer = setTimeout(() => { if (main) main.classList.add('is-loading'); }, 150);
+  try {
+    const rulesData = await fetchGateRules();
+    if (seq !== gateReqSeq || !gateCache.data) return;
+    if (main) {
+      main.innerHTML = gateMainHtml(gateCache, rulesData);
+      bindGateEdit(rulesData);
+    }
+  } finally {
+    clearTimeout(timer);
+    if (main) main.classList.remove('is-loading');
+  }
+}
+
+async function renderGates(force) {
+  const body = $('tab-body');
+  if (!body.querySelector('.gate-split') || force) body.innerHTML = gateSkeleton();
+
+  let pack;
+  try {
+    pack = await loadGatePack(force);
+  } catch (e) {
+    body.innerHTML = '<div class="card"><p class="empty-line">规则数据读取失败，稍后重试或检查服务是否在运行。</p></div>';
+    return;
+  }
+  const data = pack.data || {};
+  if (data.detail && data.detail.code) {
+    body.innerHTML = '<div class="card"><p class="empty-line">读取失败</p></div>';
+    return;
+  }
+  const experts = data.experts || [];
+  const events = data.events || [];
+  const counts = data.counts || { blocked: 0, warned: 0, breaker: 0, soft: 0 };
+  window.__gateBlocked = counts.blocked;
+
+  if (!experts.length) {
+    body.innerHTML = '<div class="card"><p class="empty-line">这个项目还没有在岗专家，暂无可用规则。</p></div>';
+    return;
+  }
+  if (!gateExpert || !experts.some((e) => e.expert === gateExpert)) {
+    // 默认选中最该先看的那位：熔断 > 预警 > 有被拦记录 > 名字靠前
+    gateExpert = gateSorted(experts, events)[0].expert;
+  }
+  window.__gateExpert = gateExpert;
+
+  const rulesData = await fetchGateRules();
+
+  body.innerHTML = `<div class="gate-split">
+    <aside class="card gate-nav" id="gate-nav">
+      ${gateNavHeadHtml(experts, events)}
+      <div id="gate-nav-dyn">${gateNavListHtml(experts, events)}</div>
+    </aside>
+    <div class="gate-main" id="gate-main">
+      ${gateMainHtml(pack, rulesData)}
+      ${gateTriggerCard(pack.trig || { enabled: false, rules: [] })}
+    </div>
+  </div>`;
+
+  bindGateHead();
+  bindGateNav();
+  bindGateEdit(rulesData);
 }
 
 function gateBar(used, limit, soft) {
@@ -477,7 +776,7 @@ async function openGateEditor(rulesData) {
     </div>`;
   }).join('');
 
-  showModal('闸门规则草案', `
+  showModal('规则草案', `
     <p class="hint">改开关、级别、阈值都不动判定逻辑；判定逻辑本身写在 gates.yaml 的规则里，只能从枚举里选。</p>
     <div class="ge-section"><div class="ge-cap">规则 · ${rules.length} 条</div>${ruleRows}</div>
     <div class="ge-section"><div class="ge-cap">阈值默认值 · 命中 scope 时取更严</div>${limitRows}</div>
@@ -533,7 +832,8 @@ async function openGateEditor(rulesData) {
     });
     if (res.status === 'committed') {
       hideModal();
-      await renderGates();
+      invalidateGateCaches();
+      await renderGates(true);
       return;
     }
     const why = (res.detail && (res.detail.code || res.detail.errors)) || res.status || '提交失败';
@@ -637,9 +937,8 @@ function expertCard(b) {
 function assetItem(x) {
   const via = x.via === 'owner' ? '归属' : `参与第 ${x.step} 步`;
   const shared = (x.shared || 0) > 1 ? ` · ${x.shared} 人共用` : '';
-  const remove = x.via === 'owner'
-    ? `<button class="dr-x" data-unbind="${esc(x.id)}" title="从这位专家名下移除">×</button>`
-    : '';
+  // 只要挂在这位专家名下就给移除入口；点一下直接生效，不再加确认。
+  const remove = `<button class="dr-x" data-unbind="${esc(x.id)}" title="从这位专家名下移除">×</button>`;
   const title = x.name || x.id;
   const sub = x.name && x.name !== x.id ? `<span class="dr-subid">${esc(x.id)}</span>` : '';
   return `<li class="dr-item"><span class="dr-id">${esc(title)}</span>${sub}<span class="dr-via">${esc(via + shared)}</span>${remove}</li>`;
@@ -687,7 +986,7 @@ function staffDetailHtml(b) {
 
   const mem = (a.memory || []).map((x) => {
     const scope = (x.scope || []).length ? `项目级 ${(x.scope || []).join(' / ')}` : '专家私有';
-    const remove = x.via === 'owner' ? `<button class="dr-x" data-unbind="${esc(x.id)}" title="摘掉这份记忆">×</button>` : '';
+    const remove = `<button class="dr-x" data-unbind="${esc(x.id)}" title="摘掉这份记忆">×</button>`;
     return `<li class="dr-item"><span class="dr-id">${esc(x.id)}</span><span class="dr-via">${esc(scope)} · ${x.shared || 1} 人共用</span>${remove}</li>`;
   }).join('');
 
@@ -962,7 +1261,7 @@ async function onPickAsset(b, el) {
 async function openExpertEdit(id) {
   const d = await api(`/api/experts/${encodeURIComponent(id)}`);
   if (d.detail) { showModal('无法编辑', `<p class="danger-text">${esc(errText(d.detail))}</p><div class="modal-actions"><button data-close class="btn">关闭</button></div>`); return; }
-  const models = await api('/api/models');
+  const models = await cachedApi('/api/models');
   const modelOpts = (models.models || []).filter((m) => m.enabled).map((m) =>
     `<option value="${esc(m.id)}" ${d.model === m.id ? 'selected' : ''}>${esc(m.name)} · ${esc(m.id)}</option>`).join('');
   const sec = d.sections || {};
@@ -973,7 +1272,6 @@ async function openExpertEdit(id) {
       <label>使用模型<select id="ex-model"><option value="" ${d.model ? '' : 'selected'}>系统默认</option>${modelOpts}</select></label>
     </div>
     <label class="field-top">能力标签（逗号分隔）<input id="ex-tags" value="${esc((d.expertise || []).join(', '))}"></label>
-    </div>
     <label class="field-top">职责（干什么）<textarea id="ex-duty" rows="3">${esc(sec['职责'] || '')}</textarea></label>
     <label class="field-top">边界（不干什么）<textarea id="ex-bound" rows="3">${esc(sec['边界'] || '')}</textarea></label>
     <label class="field-top">人格（怎么说话、怎么判断）<textarea id="ex-persona" rows="5">${esc(persona.body || '')}</textarea></label>
@@ -1002,7 +1300,7 @@ async function openExpertEdit(id) {
 }
 
 async function openSetMinister(dept) {
-  const all = await api('/api/experts');
+  const all = await cachedApi('/api/experts');
   const d = staffDeptData.find((x) => x.dept === dept);
   const taken = new Set([...(d?.experts || []).map((e) => e.id)]);
   const current = d?.minister?.id || '';
@@ -1031,7 +1329,7 @@ async function openSetMinister(dept) {
 }
 
 async function openAddExpert(dept) {
-  const all = await api('/api/experts');
+  const all = await cachedApi('/api/experts');
   const d = staffDeptData.find((x) => x.dept === dept);
   const taken = new Set([...(d?.minister ? [d.minister.id] : []), ...(d?.experts || []).map((e) => e.id)]);
   const pool = (all || []).filter((x) => !taken.has(x.id));
@@ -1097,8 +1395,8 @@ function hideStaffDrawer() {
 }
 
 async function renderStaff() {
-  const data = await api(`/api/projects/${encodeURIComponent(projectId)}/staff`);
-  if (!assetsCache) assetsCache = await api('/api/assets').catch(() => []);
+  const data = await cachedApi(`/api/projects/${encodeURIComponent(projectId)}/staff`);
+  if (!assetsCache) assetsCache = await cachedApi('/api/assets').catch(() => []);
   const flat = [];
   data.forEach((d) => {
     if (d.minister) flat.push(d.minister);
@@ -1238,7 +1536,7 @@ async function renderStaff() {
 
 /* ---------- 流程台 ---------- */
 async function renderFlows() {
-  if (!sopsCache) sopsCache = await api('/api/sops');
+  if (!sopsCache) sopsCache = await cachedApi('/api/sops');
   const flows = await api(`/api/projects/${encodeURIComponent(projectId)}/flows`);
   if (!activeFlowId || !flows.find((f) => f.run_id === activeFlowId)) activeFlowId = flows.length ? flows[0].run_id : null;
   if (activeFlowId) activeFlow = await api(`/api/flows/${encodeURIComponent(activeFlowId)}`).catch(() => null);
@@ -1246,11 +1544,17 @@ async function renderFlows() {
 
   const shown = flows.filter((f) => flowFilter === 'all' || (flowFilter === 'running' ? f.status === 'in_progress' : f.status === 'done'));
   const list = shown.map((f) => {
-    const pct = f.status === 'done' ? 100 : Math.max(12, Number(f.current_step || 1) * 30);
+    const total = Number(f.total_steps || 0);
+    const finished = Number(f.done_steps || 0);
+    // 进度按实际做完的步骤算：提前结案不该显示成 100%。
+    const pct = total ? Math.round(finished / total * 100) : 0;
+    const meta = f.status === 'done'
+      ? (finished === total ? '全部完成' : `已结案 · 完成 ${finished}/${total} 步`)
+      : `步骤 ${f.current_step || 1}/${total || '—'}`;
     return `<button class="flow-pick ${f.run_id === activeFlowId ? 'on' : ''}" data-flow="${esc(f.run_id)}">
       <span class="fp-top"><span class="fp-id">${esc(f.run_id)}</span><span class="tag ${f.status === 'done' ? 'done' : 'ready'}">${f.status === 'done' ? '已结案' : '进行中'}</span></span>
-      <span class="fp-meta">${esc(f.sop_id || '')} · ${f.status === 'done' ? '完成' : `步骤 ${f.current_step || 1}`}</span>
-      <span class="fp-bar"><i style="width:${pct}%"></i></span>
+      <span class="fp-meta">${esc(f.sop_id || '')} · ${meta}</span>
+      <span class="fp-bar"><i style="width:${pct}%" class="${f.status === 'done' && finished < total ? 'stopped' : ''}"></i></span>
     </button>`;
   }).join('');
   const tabs = [['all', '全部', flows.length], ['running', '进行中', flows.filter((f) => f.status === 'in_progress').length], ['done', '已结案', flows.filter((f) => f.status === 'done').length]];
@@ -1276,14 +1580,21 @@ async function renderFlows() {
 function renderFlowDetail(f) {
   const expertOpts = (sopsCache || []).flatMap((s) => s.steps).map((s) => s.expert);
   const allExperts = [...new Set([...expertOpts, ...(catalogCache ? catalogCache.experts.map((e) => e.id) : [])])];
+  const closed = f.status === 'done';
+  const lastStep = f.steps.length ? Math.max(...f.steps.map((s) => s.step)) : 0;
+  const closeEv = (f.events || []).find((e) => e.kind === 'close');
+  const unfinished = f.steps.filter((s) => s.status !== 'done').length;
   const steps = f.steps.map((s) => {
-    const markCls = s.status === 'done' ? 'done' : (s.status === 'ready' ? 'ready' : '');
-    const statusTag = { done: '已完成', ready: '待派', waiting: '未开始' }[s.status] || s.status;
-    const markText = s.status === 'done' ? '✓' : s.step;
+    // 结案后没做完的步骤一律显示「已终止」，不再给按钮，免得看起来还能继续派单。
+    const stopped = closed && s.status !== 'done';
+    const markCls = s.status === 'done' ? 'done' : (stopped ? 'stopped' : (s.status === 'ready' ? 'ready' : ''));
+    const tagCls = s.status === 'done' ? 'done' : (stopped ? 'stopped' : (s.status === 'ready' ? 'ready' : 'waiting'));
+    const statusTag = stopped ? '已终止' : ({ done: '已完成', ready: '待派', waiting: '未开始' }[s.status] || s.status);
+    const markText = s.status === 'done' ? '✓' : (stopped ? '×' : s.step);
     let upstream = '';
     if (s.input_from) {
       const prev = f.steps.find((x) => x.step === s.input_from);
-      const text = prev && prev.finding ? `${prev.finding.conclusion || ''}（${prev.finding.confidence ?? '—'}）` : '等待上游结论';
+      const text = prev && prev.finding ? `${prev.finding.conclusion || ''}（${prev.finding.confidence ?? '—'}）` : (stopped ? '流程已结束' : '等待上游结论');
       upstream = `<div class="upstream-box"><div class="ub-title">上游输入 ← 步骤 ${s.input_from} 结论</div>${esc(text)}</div>`;
     }
     let finding = '';
@@ -1297,31 +1608,37 @@ function renderFlowDetail(f) {
       </div>`;
     }
     let actions = '';
-    if (s.status === 'ready') {
+    if (!closed && s.status === 'ready') {
       const opts = allExperts.map((e) => `<option value="${esc(e)}" ${e === s.expert ? 'selected' : ''}>${esc(e)}</option>`).join('');
       actions = `<div class="flow-actions">
         <select class="flow-select" data-expert-step="${s.step}">${opts}</select>
         <button class="flow-btn primary" data-dispatch="${s.step}">派发给 ${esc(s.expert)}</button>
       </div>`;
-    } else if (s.status === 'done') {
-      actions = `<div class="flow-actions"><button class="flow-btn" data-advance="${s.step}">看完结论 · 推进</button></div>`;
+    } else if (!closed && s.status === 'done') {
+      // 按钮写明点下去会发生什么，最后一步直接说「完成并结案」。
+      const tail = s.step === lastStep ? '完成并结案' : '看完结论 · 推进';
+      actions = `<div class="flow-actions"><button class="flow-btn" data-advance="${s.step}">${tail}</button></div>`;
     }
-    return `<div class="flow-step">
+    return `<div class="flow-step ${stopped ? 'is-stopped' : ''}">
       <div class="step-mark ${markCls}">${esc(markText)}</div>
       <div class="flow-step-body">
-        <div class="flow-step-top"><span class="flow-step-title">步骤 ${s.step} · ${esc(s.expert)}</span><span class="tag ${s.status === 'done' ? 'done' : s.status === 'ready' ? 'ready' : 'waiting'}">${statusTag}</span></div>
+        <div class="flow-step-top"><span class="flow-step-title">步骤 ${s.step} · ${esc(s.expert)}</span><span class="tag ${tagCls}">${statusTag}</span></div>
         <p class="flow-q">${esc(s.question)}</p>${upstream}${finding}${actions}
       </div>
     </div>`;
   }).join('');
+  const closeBanner = closed ? `<div class="flow-closed">
+    <b>${closeEv ? '提前结案' : '流程已完成'}</b>
+    <span>${closeEv ? `由 ${esc(closeEv.operator || f.operator)} 于 ${esc(closeEv.at)} 结束` : `全部 ${f.steps.length} 步已完成`}${unfinished ? ` · 剩余 ${unfinished} 步未执行` : ''}</span>
+  </div>` : '';
   const events = (f.events || []).map((e) => `<div class="event-row">
-    <span class="ev-at">${esc(e.at)}</span><span class="ev-kind">${esc(e.kind)}</span>
-    <span class="muted">${esc(e.operator || '')}${e.expert ? ` · 派给 ${esc(e.expert)}` : ''}</span>
+    <span class="ev-at">${esc(e.at)}</span><span class="ev-kind ev-${esc(e.kind)}">${esc(e.label || e.kind)}</span>
+    <span class="muted">${esc(e.operator || '')}${e.step ? ` · 步骤 ${e.step}` : ''}${e.expert ? ` · 派给 ${esc(e.expert)}` : ''}</span>
   </div>`).join('');
   return `<div class="card">
-    <div class="card-head"><h2>${esc(f.title || f.sop_id || f.run_id)}</h2><span class="tag ${f.status === 'done' ? 'done' : 'ready'}">${f.status === 'done' ? '已结案' : '进行中'}</span></div>
-    <p class="card-sub">${esc(f.run_id)} · ${esc(f.sop_id)} · 建流程 ${esc(f.operator)}</p>${steps}
-    ${f.status === 'in_progress' ? `<div class="flow-actions" style="margin-top:14px"><button class="flow-btn" data-close-flow="1">提前结案</button></div>` : ''}
+    <div class="card-head"><h2>${esc(f.title || f.sop_id || f.run_id)}</h2><span class="tag ${closed ? 'done' : 'ready'}">${closed ? '已结案' : '进行中'}</span></div>
+    <p class="card-sub">${esc(f.run_id)} · ${esc(f.sop_id)} · 建流程 ${esc(f.operator)}</p>${closeBanner}${steps}
+    ${closed ? '' : `<div class="flow-actions flow-foot"><button class="flow-btn danger-outline" data-close-flow="1">提前结案</button><span class="hint">结束后剩余步骤不再执行</span></div>`}
   </div>
   <div class="card"><div class="card-head"><h2>操作留痕</h2><span class="hint">append-only</span></div>${events || '<p class="empty-line">暂无留痕</p>'}</div>`;
 }
@@ -1346,13 +1663,34 @@ function bindFlowActions() {
   }));
   $('tab-body').querySelectorAll('[data-advance]').forEach((b) => b.addEventListener('click', async () => {
     const step = Number(b.dataset.advance);
-    await post(`/api/flows/${encodeURIComponent(activeFlowId)}/advance`, { step, operator: OPERATOR });
+    const original = b.textContent;
+    b.textContent = '处理中…'; b.disabled = true;
+    const res = await post(`/api/flows/${encodeURIComponent(activeFlowId)}/advance`, { step, operator: OPERATOR });
+    if (res.detail) {
+      b.textContent = '推进失败'; b.classList.add('blocked-flash');
+      b.title = errText(res.detail); b.disabled = false;
+      return;
+    }
     await renderFlows();
+    if (res.status === 'done') flowToast('流程已完成并结案');
   }));
   const closeBtn = $('tab-body').querySelector('[data-close-flow]');
-  if (closeBtn) closeBtn.addEventListener('click', async () => {
-    await post(`/api/flows/${encodeURIComponent(activeFlowId)}/close`, { operator: OPERATOR });
-    await renderFlows();
+  if (closeBtn) closeBtn.addEventListener('click', () => {
+    const running = (activeFlow?.steps || []).filter((s) => s.status !== 'done').length;
+    showModal('提前结案', `
+      <p>这条流程还有 <b>${running}</b> 步没做完。结案后步骤会标记为「已终止」，不能再派单或推进，操作会记入留痕。</p>
+      <div class="modal-actions"><button id="cf-cancel" class="btn">取消</button><button id="cf-ok" class="btn danger">确认结案</button></div>
+      <p id="cf-err" class="danger-text" style="margin-top:8px"></p>`);
+    $('cf-cancel').addEventListener('click', hideModal);
+    $('cf-ok').addEventListener('click', async () => {
+      const ok = $('cf-ok');
+      ok.disabled = true; ok.textContent = '结案中…';
+      const res = await post(`/api/flows/${encodeURIComponent(activeFlowId)}/close`, { operator: OPERATOR });
+      hideModal();
+      if (res.detail) { flowToast(`结案失败：${errText(res.detail)}`, true); return; }
+      await renderFlows();
+      flowToast('流程已结案');
+    });
   });
 }
 
@@ -1382,8 +1720,8 @@ function openFlowForm() {
 
 /* ---------- 资产库 ---------- */
 async function renderAssets() {
-  if (!assetsCache) assetsCache = await api('/api/assets');
-  if (!sopsCache) sopsCache = await api('/api/sops');
+  if (!assetsCache) assetsCache = await cachedApi('/api/assets');
+  if (!sopsCache) sopsCache = await cachedApi('/api/sops');
   if (!staffIdsLoaded && projectId) {
     const staff = await api(`/api/projects/${encodeURIComponent(projectId)}/staff`);
     staffIds = new Set(staff.flatMap((d) => [d.minister, ...d.experts].filter(Boolean).map((x) => x.id)));
@@ -1419,8 +1757,6 @@ async function renderAssets() {
     if (isExpert) {
       const dept = (staffDeptById[a.id] || []).join('、');
       extra = `<div class="ai-extra"><span>在岗部门 <b>${esc(dept || '未排班')}</b></span></div>`;
-    } else if (a.kind === 'skill' && (a.tags || []).length) {
-      extra = `<div class="ai-extra"><span>命中词 <b>${esc(a.tags.join('、'))}</b></span></div>`;
     } else if (a.kind === 'memory' && (a.scope || []).length) {
       extra = `<div class="ai-extra"><span>作用域 <b>${esc(a.scope.map(refName).join('、'))}</b></span></div>`;
     } else if (a.kind === 'position') {
@@ -1447,7 +1783,7 @@ async function renderAssets() {
 }
 
 async function renderModels() {
-  const data = await api('/api/models');
+  const data = await cachedApi('/api/models');
   const cards = (data.models || []).map((m) => {
     const p = m.params || {};
     const on = m.enabled;
@@ -1531,7 +1867,7 @@ function openModelEdit(m) {
 }
 
 async function openUsedBy(asset) {
-  const all = await api('/api/experts');
+  const all = await cachedApi('/api/experts');
   const current = asset.used_by || [];
   const rows = all.map((e) => `<label class="check"><input type="checkbox" value="${esc(e.id)}" ${current.includes(e.id) ? 'checked' : ''}> ${esc(e.name)} <span class="muted">${esc(e.id)}${e.status === 'retired' ? ' · 已停用' : ''}</span></label>`).join('');
   showModal(`改归属 · ${asset.id}`, `
@@ -1552,7 +1888,7 @@ async function openUsedBy(asset) {
 }
 
 async function openAssetForm(kind) {
-  if (!catalogCache) catalogCache = await api('/api/catalog');
+  if (!catalogCache) catalogCache = await cachedApi('/api/catalog');
   const scopeHint = kind === 'memory' ? `<label>作用域（项目 id，逗号分隔）<input id="af-scope" placeholder="${esc(projectId)}"></label>` : '';
   const idHint = (kind === 'expert' || kind === 'position')
     ? `<label>英文 id（按名称自动生成，可改）<input id="af-id" placeholder="中文名会自动转拼音，例如 yan-fa-bu"></label>` : '';
@@ -1649,6 +1985,21 @@ function openNewProjectForm() {
   });
 }
 
+let flowToastTimer = null;
+function flowToast(text, danger = false) {
+  let box = $('flow-toast');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'flow-toast';
+    document.body.appendChild(box);
+  }
+  box.className = `flow-toast${danger ? ' danger' : ''}`;
+  box.textContent = text;
+  box.classList.add('show');
+  clearTimeout(flowToastTimer);
+  flowToastTimer = setTimeout(() => box.classList.remove('show'), 2600);
+}
+
 let modalReturnFocus = null;
 function showModal(title, body) {
   modalReturnFocus = document.activeElement;
@@ -1669,12 +2020,37 @@ function hideModal() {
 
 async function renderInvestigations() {
   const data = await api(`/api/projects/${encodeURIComponent(projectId)}/investigations`);
-  const rows = data.map((r) => `<div class="inv-card">
-    <div class="ic-top"><span class="ic-run">${esc(r.run_id)}</span><span class="tag ${r.status === 'ok' ? 'done' : 'warn'}">${esc(r.status)}</span></div>
-    <div class="row"><span class="muted">专家 ${esc(r.expert)} · ${esc(r.created_at)}</span><span class="muted">置信度 ${r.confidence == null ? '—' : Number(r.confidence).toFixed(2)}</span></div>
-    <p>${esc(r.conclusion || '（无结论）')}</p>
-  </div>`).join('');
-  $('tab-body').innerHTML = rows || '<div class="card"><p class="empty-line">这个项目还没有调研记录。自动化系统通过 <code>POST /investigate</code> 调用后会出现在这里。</p></div>';
+  const expertName = (id) => (catalogCache?.experts || []).find((e) => e.id === id)?.name || id;
+  // 置信度翻成人话：数字留给愿意看的人，主标签直接说能不能信。
+  const conf = (v) => {
+    if (v == null) return ['未评估', 'off', '这次没给出置信度，别当成可靠结论。'];
+    const n = Number(v);
+    if (n >= 0.8) return [`较高 ${n.toFixed(2)}`, 'done', '证据比较充分，可作为决策参考。'];
+    if (n >= 0.6) return [`中等 ${n.toFixed(2)}`, 'warn', '可以参考，但关键处建议再核一次。'];
+    return [`偏低 ${n.toFixed(2)}`, 'danger', '证据不足，先别据此下判断。'];
+  };
+  const rows = data.map((r) => {
+    const [ct, cc, cnote] = conf(r.confidence);
+    const ev = (r.evidence || []).map((x) => `<li>${esc(x)}</li>`).join('');
+    const ch = r.proposed_change || {};
+    const suggest = ch.action ? `<div class="inv-suggest"><b>建议动作</b>${esc(ch.action)}${ch.executed ? '<span class="tag done">已执行</span>' : '<span class="tag off">未执行</span>'}</div>` : '';
+    const failed = r.status !== 'ok';
+    return `<div class="inv-card">
+      <div class="ic-top">
+        <b>${esc(expertName(r.expert))}</b>
+        <span class="tag ${failed ? 'danger' : cc}">${failed ? '未成功' : '有结论'}</span>
+      </div>
+      <p class="inv-conclusion">${esc(r.conclusion || (failed ? '这次调用没有产出结论。' : '（无结论）'))}</p>
+      <div class="inv-evidence"><b>依据</b>${ev ? `<ul>${ev}</ul>` : '<span class="muted">没有列出依据</span>'}</div>
+      ${suggest}
+      <div class="inv-note">${esc(cnote)}</div>
+      <div class="ic-meta"><span>置信度 ${ct}</span><span>${esc(String(r.created_at).replace('T', ' ').slice(0, 16))}</span><span class="ic-run" title="调用编号">${esc(r.run_id)}</span></div>
+    </div>`;
+  }).join('');
+  $('tab-body').innerHTML = `<div class="card">
+    <div class="card-head"><h2>调研记录</h2><span class="hint">按时间从新到旧 · 只看本项目在岗专家的结论</span></div>
+    <p class="card-sub">每条回答四个问题：谁给的结论、结论是什么、依据是什么、能不能信。编号与原始状态放在卡片底部，便于回查。</p>
+  </div>${rows || '<div class="card"><p class="empty-line">这个项目还没有调研记录。自动化系统通过 <code>POST /investigate</code> 调用后会出现在这里。</p></div>'}`;
 }
 
 async function renderTasks() {
@@ -1711,11 +2087,198 @@ async function renderTasks() {
 
 async function renderAudit() {
   const data = await api(`/api/projects/${encodeURIComponent(projectId)}/audit`);
-  const cls = { committed: 'done', pending: 'warn', failed: 'danger', authorization: 'ready' };
-  const rows = data.map((r) => `<div class="row"><span class="muted">${esc(r.at)}</span>
-    <span class="grow">${esc(r.target || r.authorization || '')}</span>
-    <span class="tag ${cls[r.status] || ''}">${esc(r.status || r.kind)}</span></div>`).join('');
-  $('tab-body').innerHTML = `<div class="card"><div class="card-head"><h2>审计与质疑</h2><span class="hint">append-only</span></div>${rows || '<p class="empty-line">这个项目还没有审计记录。</p>'}</div>`;
+  // pending / committed 是同一次写入的两半，合成一条给人看：做了什么、结果如何。
+  const byOp = new Map();
+  const authorizations = [];
+  for (const r of data) {
+    if (r.kind === 'authorization') { authorizations.push(r); continue; }
+    const key = r.op_id || `${r.at}|${r.target}`;
+    const prev = byOp.get(key) || {};
+    byOp.set(key, { ...prev, ...r, pending: prev.pending || r.status === 'pending', done: prev.done || r.status === 'committed', failed: prev.failed || r.status === 'failed' });
+  }
+  const shortPath = (p) => String(p || '').split(/[\\/]/).slice(-2).join('/');
+  const actionName = {
+    'expert.save': '保存专家', 'expert.create': '新建专家',
+    'staffing.add_expert': '加入在岗专家', 'staffing.remove_expert': '移出在岗专家',
+    'staffing.set_minister': '更换部长', 'asset.save': '保存资产',
+    'asset.deploy': '部署资产', 'flow.close': '流程结案', 'gate.rules': '修改规则',
+  };
+  const riskName = { high: '高', medium: '中', low: '低' };
+  const events = [...byOp.values()].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const rows = events.map((r) => {
+    const ok = r.done && !r.failed;
+    const tag = r.failed ? ['danger', '失败'] : ok ? ['done', '已写入'] : r.pending ? ['warn', '待完成'] : ['off', '记录'];
+    const what = actionName[r.action] || r.action || '一次写入';
+    const who = r.requester && r.requester !== 'test' ? r.requester : '系统';
+    const auth = r.authorization ? `凭授权「${esc(r.authorization)}」` : '无需授权编号';
+    return `<div class="audit-event">
+      <span class="tag ${tag[0]}">${tag[1]}</span>
+      <div class="ae-body">
+        <div class="ae-title">${esc(what)} · ${esc(r.subject || shortPath(r.target))}</div>
+        <div class="ae-meta">${esc(who)} · ${esc(String(r.at).replace('T', ' ').slice(0, 16))} · 风险 ${esc(riskName[r.risk] || r.risk || '—')} · ${auth}</div>
+      </div>
+    </div>`;
+  }).join('');
+  const authRows = authorizations.slice(-8).reverse().map((r) => `<div class="row">
+    <span class="tag ready">已授权</span><span class="grow">${esc(r.authorization || '')} → ${esc(shortPath(r.target_pattern))}</span>
+    <span class="muted">${esc(String(r.at).replace('T', ' ').slice(0, 16))}</span></div>`).join('');
+  $('tab-body').innerHTML = `<div class="card">
+    <div class="card-head"><h2>写入记录</h2><span class="hint">谁、在什么时间、改了什么、有没有授权</span></div>
+    <p class="card-sub">同一件事的"申请"和"写入"已合并为一条。记录只追加，不能删改。</p>
+    ${rows || '<p class="empty-line">这个项目还没有写入记录。</p>'}
+  </div>
+  <div class="card"><div class="card-head"><h2>授权编号</h2><span class="hint">最近 8 次 · Owner 确认后才生效</span></div>
+    ${authRows || '<p class="empty-line">还没有发过授权编号。</p>'}</div>`;
+}
+
+const SETTINGS_KEY = 'aiemployee-settings';
+function loadSettings() {
+  try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') || {}; } catch (e) { return {}; }
+}
+function saveSettings(patch) {
+  const next = { ...loadSettings(), ...patch };
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)); } catch (e) {}
+  return next;
+}
+
+async function renderSettings() {
+  // 两种运行形态：容器里比镜像，本机比 git。字段一致，只有按钮与说明不同。
+  let v;
+  try { v = await cachedApi('/api/system/version', 20000); } catch (e) {
+    v = { mode: 'source', version: '—', commit: 'unknown', note: '读取失败：连不上服务', has_update: false, remote_state: 'error' };
+  }
+  const isImage = v.mode === 'image';
+  const deploy = v.deploy || {};
+  const s = loadSettings();
+  const theme = s.theme || document.documentElement.getAttribute('data-theme') || 'light';
+
+  const rows = isImage
+    ? [
+        ['程序版本', v.version || '—'],
+        ['镜像', v.remote || '未配置 APP_IMAGE'],
+        ['镜像提交', `${v.commit || 'unknown'}${v.has_update && v.remote_commit ? ` → ${v.remote_commit}` : ''}`],
+        ['构建时间', v.date || '—'],
+        ['当前通道', v.branch || '—'],
+      ]
+    : [
+        ['控制台版本', v.version || '—'],
+        ['代码版本', `${v.commit || 'unknown'}${v.date ? ` · ${v.date}` : ''}`],
+        ['分支', v.branch || '—'],
+        ['最近提交', v.subject || '—'],
+        ['远端地址', v.remote || '未配置'],
+      ];
+  const verRows = rows
+    .map(([k, val]) => `<div class="set-row"><span>${k}</span><b>${esc(val)}</b></div>`)
+    .join('');
+
+  // 问不到远端时不能说「最新」，那是猜的
+  const stateTag = v.remote_state !== 'ok'
+    ? '<span class="tag stopped">无法检查</span>'
+    : v.has_update ? '<span class="tag warn">有更新</span>' : '<span class="tag done">最新</span>';
+
+  const dirtyHint = v.dirty
+    ? `<div class="set-warn">本地有 <b>${esc(v.dirty)}</b> 处未提交改动，更新会先停在提交这一步，不会覆盖你的修改。${(v.dirty_files || []).length ? `<br><span class="muted">${v.dirty_files.map((f) => esc(f)).join('<br>')}</span>` : ''}</div>`
+    : '';
+
+  const updateBtn = isImage
+    ? (v.self_update ? '<button id="set-update" class="btn primary">立即更新</button>' : '')
+    : `<button id="set-update" class="btn primary" ${v.updatable ? '' : 'disabled'}>拉取并更新</button>`;
+
+  // 镜像模式下容器换不掉自己的镜像，能做的只是把宿主机那两行递到手上。
+  const cmdBlock = (isImage && !v.self_update)
+    ? `<div class="set-cmd">
+        <div class="set-cmd-head"><span>在宿主机执行</span><button id="set-copy" class="btn tiny">复制</button></div>
+        <pre id="set-cmd-text">${esc((deploy.commands || []).join('\n'))}</pre>
+      </div>`
+    : '';
+
+  const foot = isImage
+    ? (deploy.auto_update
+        ? '这台机器开了自动更新，每 10 分钟自己拉一次新镜像，不必手动执行。'
+        : '拉取后容器会重建，重建期间页面会短暂断开；刷新后即为新版本。')
+    : '更新只做快进合并；确认后才会拉取。更新完需要重启服务，新代码才会生效。';
+
+  $('tab-body').innerHTML = `
+    <div class="card">
+      <div class="card-head"><h2>版本</h2>${stateTag}</div>
+      <p class="card-sub">${esc(v.note || '')}</p>
+      ${verRows}
+      ${dirtyHint}
+      <div class="set-actions">
+        <button id="set-check" class="btn">检查更新</button>
+        ${updateBtn}
+      </div>
+      ${cmdBlock}
+      <p class="set-foot">${foot}</p>
+      <p id="set-msg" class="hint" style="margin-top:8px"></p>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>常规</h2><span class="hint">只存在这台浏览器</span></div>
+      <p class="card-sub">这些是界面偏好，不影响项目数据，也不会写进定义层。</p>
+      <div class="set-form">
+        <label>界面主题<select id="set-theme">
+          <option value="light" ${theme === 'light' ? 'selected' : ''}>浅色</option>
+          <option value="dark" ${theme === 'dark' ? 'selected' : ''}>深色</option>
+        </select></label>
+        <label>默认项目<select id="set-project"><option value="">跟随上次（无需记忆）</option></select></label>
+      </div>
+      <div class="set-actions"><button id="set-save" class="btn primary">保存偏好</button></div>
+      <p class="set-foot">默认项目保存后，下次打开控制台会先进入该项目。</p>
+    </div>`;
+
+  const projSel = $('set-project');
+  (projectsCache || []).forEach((p) => {
+    const opt = document.createElement('option');
+    opt.value = p.id; opt.textContent = p.name;
+    if (s.project === p.id) opt.selected = true;
+    projSel.appendChild(opt);
+  });
+
+  $('set-check').addEventListener('click', async () => {
+    const btn = $('set-check');
+    btn.disabled = true; btn.textContent = isImage ? '问仓库中…' : '检查中…';
+    try { await post('/api/system/version/refresh', {}); } catch (e) {}
+    await renderSettings();
+    const msg = $('set-msg');
+    if (msg) msg.textContent = isImage ? '已向镜像仓库确认。' : '已重新检查远端。';
+  });
+
+  const copyBtn = $('set-copy');
+  if (copyBtn) copyBtn.addEventListener('click', async () => {
+    const text = $('set-cmd-text').textContent || '';
+    try {
+      await navigator.clipboard.writeText(text);
+      copyBtn.textContent = '已复制';
+      setTimeout(() => { copyBtn.textContent = '复制'; }, 1600);
+    } catch (e) {
+      flowToast('浏览器不许直接复制，请手动选中那两行', true);
+    }
+  });
+
+  const up = $('set-update');
+  if (up) up.addEventListener('click', () => {
+    const body = isImage
+      ? `<p>会让宿主机拉取最新镜像并重建容器，正在跑的流程会断开，页面需要刷新。</p>
+         <p class="muted">当前 <b>${esc(v.commit || '—')}</b>，仓库里是 <b>${esc(v.remote_commit || '—')}</b>。</p>`
+      : `<p>会把远端的 ${esc(v.commit || '当前版本')} 之后的新提交快进合并到本地。更新后需要重启服务。</p>`;
+    showModal('确认更新', `${body}
+      <div class="modal-actions"><button data-close class="btn">取消</button><button id="su-ok" class="btn primary">确认${isImage ? '更新' : '拉取'}</button></div>`);
+    $('su-ok').addEventListener('click', async () => {
+      $('su-ok').disabled = true; $('su-ok').textContent = '执行中…';
+      const res = await post('/api/system/update', { confirm: 'UPDATE' });
+      hideModal();
+      if (res.detail) { $('set-msg').textContent = `更新失败：${errText(res.detail)}`; return; }
+      $('set-msg').textContent = res.message || (res.restart_required ? '更新完成，容器重建后生效。' : '已提交更新。');
+      renderSettings();
+    });
+  });
+
+  $('set-save').addEventListener('click', () => {
+    const patch = { theme: $('set-theme').value, project: projSel.value };
+    saveSettings(patch);
+    document.documentElement.setAttribute('data-theme', patch.theme);
+    flowToast('偏好已保存');
+  });
 }
 
 function initTheme() {
@@ -1724,18 +2287,20 @@ function initTheme() {
     const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', cur);
     try { localStorage.setItem('aiemployee-theme', cur); } catch (e) {}
+    saveSettings({ theme: cur });
   });
 }
 
 async function init() {
   initTheme();
-  catalogCache = await api('/api/catalog');
-  projectsCache = await api('/api/projects');
+  catalogCache = await cachedApi('/api/catalog');
+  projectsCache = await cachedApi('/api/projects');
   if (!projectsCache.length) { $('main').innerHTML = '<p class="empty-line">还没有项目卡。点左侧「接入项目」新增。</p>'; return; }
-  projectId = projectsCache[0].id;
+  const preferred = loadSettings().project;
+  projectId = projectsCache.find((p) => p.id === preferred)?.id || projectsCache[0].id;
   const rawHash = (location.hash || '').replace('#', '');
   const [hashTab, hashExpert] = rawHash.split('/');
-  if (['overview', 'staff', 'flows', 'assets', 'models', 'gates', 'investigations', 'tasks', 'audit'].includes(hashTab)) currentTab = hashTab;
+  if (['overview', 'staff', 'flows', 'assets', 'models', 'gates', 'investigations', 'tasks', 'audit', 'settings'].includes(hashTab)) currentTab = hashTab;
   pendingExpert = hashExpert || null;
   renderSwitcher();
   renderProjectMenu();

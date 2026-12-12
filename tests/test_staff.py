@@ -75,7 +75,11 @@ def test_staff_payload_has_assets_and_flow(client):
     assert minister["role"] == "minister"
     assert "done" in minister["flow"]
     assert minister["managed"] == len(dept["experts"])  # 分管人数，部长不接任务时才有意义
-    assert "rd" in minister["also_dept"]  # reviewer 兼管两个部门，页面要标
+    # 兼管部门随排班变：拿同一份数据反推，谁还兼管别处就该出现在 also_dept 里
+    others = [
+        d["dept"] for d in data if d["minister"]["id"] == minister["id"] and d["dept"] != "gm"
+    ]
+    assert sorted(minister["also_dept"]) == sorted(others)
 
     red = next(e for e in dept["experts"] if e["id"] == "redteam")
     assert set(red["assets"]) == {"skill", "memory", "sop", "tool"}

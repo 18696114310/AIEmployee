@@ -281,12 +281,20 @@ def set_asset_used_by(
             clean.append(text)
     lines = _registry_text().splitlines()
     start, end = _asset_block(lines, asset_id)
-    rendered = f"    used_by: {_inline(clean)}"
+    rendered = f"  used_by: {_inline(clean)}"
+    # 整块替换 used_by：键这一行加上下面缩进的 "- xxx" 子项。
+    # 旧代码只改键行、留下子项，写出 "used_by: []" 后还挂着 "- redteam"，
+    # YAML 解析直接失败，资产库整页 500，专家抽屉的增删自然全不生效。
+    insert_at = end
     for index in range(start, end):
         if lines[index].strip().startswith("used_by:"):
-            lines[index] = rendered
+            stop = index + 1
+            while stop < end and lines[stop].strip().startswith("- "):
+                stop += 1
+            lines[index:stop] = [rendered]
+            insert_at = -1
             break
-    else:
+    if insert_at == end:
         lines.insert(end, rendered)
     _write_registry(lines, requester, "asset.used_by", asset_id)
     return clean
@@ -303,6 +311,18 @@ def bind_asset(
     if not on and expert_id in current:
         current.remove(expert_id)
     return set_asset_used_by(asset_id, current, requester)
+
+
+def _asset_indent(lines: list[str]) -> str:
+    """跟随文件里现有条目的缩进。
+
+    原来这里写死两个空格，遇到 0 缩进的 registry 就会追加出一条 YAML 非法结构，
+    整个文件解析失败，装配器随之崩掉。缩进由文件自己说了算。
+    """
+    for line in lines:
+        if line.strip().startswith("- id:"):
+            return line[: len(line) - len(line.lstrip())]
+    return ""
 
 
 def create(payload: dict[str, Any], requester: str = "web") -> dict[str, Any]:
@@ -353,18 +373,19 @@ def create(payload: dict[str, Any], requester: str = "web") -> dict[str, Any]:
         expert_id,
     )
 
+    lines = _registry_text().rstrip("\n").splitlines()
+    indent = _asset_indent(lines)
     entry = "\n".join(
         [
-            f"  - id: {expert_id}",
-            "    kind: expert",
-            "    version: 1.0.0",
-            f"    path: 06-experts/{expert_id}",
-            "    used_by: []",
-            f"    always_on: {'true' if always_on else 'false'}",
-            f"    verified_at: {date.today().isoformat()}",
+            f"{indent}- id: {expert_id}",
+            f"{indent}  kind: expert",
+            f"{indent}  version: 1.0.0",
+            f"{indent}  path: 06-experts/{expert_id}",
+            f"{indent}  used_by: []",
+            f"{indent}  always_on: {'true' if always_on else 'false'}",
+            f"{indent}  verified_at: {date.today().isoformat()}",
         ]
     )
-    lines = _registry_text().rstrip("\n").splitlines()
     lines.extend(entry.splitlines())
     _write_registry(lines, requester, "expert.register", expert_id)
     return load(expert_id)

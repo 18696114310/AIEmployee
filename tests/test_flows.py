@@ -146,3 +146,8 @@ def test_close_flow_early(client):
     flow = client.get("/api/flows/flow-t1").json()
     assert flow["status"] == "done"
     assert flow["steps"][0]["status"] == "ready"
+    # 结案必须在留痕里看得见，否则界面上像是没结束
+    close_events = [e for e in flow["events"] if e["kind"] == "close"]
+    assert len(close_events) == 1
+    assert close_events[0]["label"] == "结案"
+    assert close_events[0]["operator"] == "Owner"

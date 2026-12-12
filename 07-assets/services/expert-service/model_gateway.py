@@ -26,7 +26,9 @@ def _resolve(model_id: str | None) -> dict[str, Any]:
     if m is None:
         return {"backend": os.getenv("MODEL_BACKEND", "mock").lower()}
     route = m.get("route") or {}
-    backend = str(m.get("backend") or os.getenv("MODEL_BACKEND", "mock")).lower()
+    # 环境变量是部署态开关：设了 MODEL_BACKEND 就压过卡片，卡片里的 backend 只当默认值。
+    # 否则把真实模型设成 default 之后就没有退回 mock 的路，测试环境也会一起被带进真实后端。
+    backend = str(os.getenv("MODEL_BACKEND") or m.get("backend") or "mock").lower()
     return {
         "backend": backend,
         "model": str(route.get("model") or os.getenv("MODEL_NAME", "local-model")),

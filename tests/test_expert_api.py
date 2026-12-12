@@ -31,7 +31,7 @@ def client(tmp_path, monkeypatch, data_dir):
 
 def test_get_expert_returns_editable(client):
     body = client.get("/api/experts/reviewer").json()
-    assert body["name"] == "评审专家"
+    assert body["name"]
     assert body["sections"]["职责"]
     assert body["persona"]["always_on"] is True
 

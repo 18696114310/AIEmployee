@@ -298,6 +298,14 @@ def list_flows(project: str) -> list[dict[str, Any]]:
     for row in rows:
         data = dict(row)
         data["context"] = json.loads(data.pop("context_json"))
+        counts = conn.execute(
+            """SELECT COUNT(*) AS total,
+                      SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) AS finished
+                 FROM flow_steps WHERE run_id=?""",
+            (row["run_id"],),
+        ).fetchone()
+        data["total_steps"] = int(counts["total"] or 0)
+        data["done_steps"] = int(counts["finished"] or 0)
         out.append(data)
     return out
 
@@ -471,22 +479,49 @@ def operator_stats(project: str) -> dict[str, dict[str, int]]:
 
 
 def flow_events(run_id: str) -> list[dict[str, Any]]:
-    """流程留痕：从 flow_steps 的派单记录拼出人操作流水。"""
+    """流程留痕：以 flow_events 表为准，人做过的每个动作都要看得见。
+
+    原来只从 flow_steps 拼派单记录，advance/close 明明记了库却在界面上消失，
+    点了结案看不到任何反馈，让人以为流程没结束。
+    """
+    init_db()
     flow = get_flow(run_id)
     if flow is None:
         return []
-    out: list[dict[str, Any]] = [
-        {"kind": "created", "operator": flow["operator"], "at": flow["created_at"], "step": 0}
-    ]
-    for step in flow["steps"]:
-        if step.get("dispatched_at"):
-            out.append(
-                {
-                    "kind": "dispatched",
-                    "operator": step.get("operator") or "",
-                    "at": step["dispatched_at"],
-                    "step": step["step"],
-                    "expert": step["expert"],
-                }
-            )
-    return sorted(out, key=lambda e: str(e["at"]))
+    labels = {"create": "建流程", "dispatch": "派单", "advance": "推进", "close": "结案"}
+    with sqlite3.connect(db_path()) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT step, action, operator, at FROM flow_events WHERE run_id=? ORDER BY id",
+            (run_id,),
+        ).fetchall()
+    expert_by_step = {s["step"]: s.get("expert", "") for s in flow["steps"]}
+    out: list[dict[str, Any]] = []
+    has_create = False
+    for row in rows:
+        action = str(row["action"] or "")
+        if action == "create":
+            has_create = True
+        ev: dict[str, Any] = {
+            "kind": action,
+            "label": labels.get(action, action),
+            "step": int(row["step"] or 0),
+            "operator": str(row["operator"] or ""),
+            "at": str(row["at"] or ""),
+        }
+        if action == "dispatch":
+            ev["expert"] = expert_by_step.get(ev["step"], "")
+        out.append(ev)
+    # 老库建流程时还没有事件表，补一条，免得留痕缺开头。
+    if not has_create:
+        out.insert(
+            0,
+            {
+                "kind": "create",
+                "label": labels["create"],
+                "step": 0,
+                "operator": flow["operator"],
+                "at": flow["created_at"],
+            },
+        )
+    return out

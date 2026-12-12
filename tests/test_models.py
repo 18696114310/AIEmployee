@@ -28,7 +28,8 @@ def client(tmp_path, monkeypatch):
 
 def test_list_models_has_chinese_names_and_params(client):
     body = client.get("/api/models").json()
-    assert body["default"] == "mock"
+    default_id = body["default"]
+    assert any(m["id"] == default_id and m["enabled"] for m in body["models"])
     names = {m["id"]: m["name"] for m in body["models"]}
     assert names["mock"] == "离线演示模型"
     assert names["cloud-deepseek"] == "云端 DeepSeek"
@@ -46,7 +47,8 @@ def test_no_credential_values_exposed(client):
 
 
 def test_set_default_and_toggle(client):
-    assert client.post("/api/models/default", json={"model_id": "local-qwen"}).status_code == 400
+    # cloud-deepseek 当前停用，用它验「未启用的模型不能当默认」
+    assert client.post("/api/models/default", json={"model_id": "cloud-deepseek"}).status_code == 400
     client.post("/api/models/local-qwen/toggle", json={"enabled": True})
     r = client.post("/api/models/default", json={"model_id": "local-qwen"})
     assert r.status_code == 200
@@ -94,8 +96,14 @@ def test_resolve_falls_back_to_default(monkeypatch, tmp_path):
     model_file = tmp_path / "repo" / "07-assets" / "registry" / "models.yaml"
     model_file.parent.mkdir(parents=True)
     shutil.copy(ROOT / "07-assets/registry/models.yaml", model_file)
+    # 没有部署开关时，卡片里的 backend 说了算（默认卡已切到本地千问）
+    monkeypatch.delenv("MODEL_BACKEND", raising=False)
     cfg = mg._resolve(None)
-    assert cfg["backend"] == "mock"
+    assert cfg["backend"] == "openai-compatible"
     cfg2 = mg._resolve("cloud-deepseek")
     assert cfg2["backend"] == "openai-compatible"
     assert cfg2["model"] == "deepseek-chat"
+    # 设了部署开关就压过卡片：这是测试与临时降级用的逃生门
+    monkeypatch.setenv("MODEL_BACKEND", "mock")
+    assert mg._resolve(None)["backend"] == "mock"
+    assert mg._resolve("cloud-deepseek")["backend"] == "mock"
