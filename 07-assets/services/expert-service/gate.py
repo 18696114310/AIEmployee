@@ -246,6 +246,20 @@ def budget_ratio(usage: dict[str, dict[str, int]], limits: dict[str, Any]) -> fl
     return best
 
 
+def remaining_tokens(decision: dict[str, Any]) -> int:
+    """决策里最紧的 token 窗口还剩多少。0 表示三个窗口都不设限。"""
+    usage = decision.get("usage") or {}
+    limits = decision.get("limits") or {}
+    caps: list[int] = []
+    for name, key, _ in _TOKEN_WINDOWS:
+        limit = int(limits.get(key) or 0)
+        if limit <= 0:
+            continue
+        used = int((usage.get(name) or {}).get("tokens", 0))
+        caps.append(max(0, limit - used))
+    return min(caps) if caps else 0
+
+
 def _context(expert: str, ts: datetime, fp: str) -> dict[str, Any]:
     usage = _windows(ts, expert)
     last = _parse(ledger.last_at(expert))

@@ -1,0 +1,14 @@
+# 接入锚点。放在对方工程根目录，跟代码一起走版本管理。
+# 字段只留必要的：读得懂、改得动、不泄密。
+project: investment-system
+
+# 可以直填 /investigate 的完整地址，SDK 会把路径剥掉，不用纠结填哪个。
+endpoint: https://expert.example.com/investigate
+
+# 只写环境变量名，密钥值放 CI / 部署环境，不进仓库、不进 git。
+api_key_env: INVESTMENT_SYSTEM_API_KEY
+
+# 本项目占了哪些位子。启动自检按这份清单核对，缺一个就不让进程起来。
+positions:
+  - nav-anomaly-review
+  - daily-close-review

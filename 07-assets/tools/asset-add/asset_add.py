@@ -29,6 +29,8 @@ KIND_DIRS = {
     "memory": "07-assets/memory",
     "sop": "07-assets/sop",
     "tool": "07-assets/tools",
+    # 岗位卡是单文件不是目录：一个环节一张卡，按 id 引用，不做多版本快照。
+    "position": "07-assets/positions",
 }
 FILENAMES = {
     "expert": "expert.md",
@@ -36,6 +38,7 @@ FILENAMES = {
     "memory": "MEMORY.md",
     "sop": "SOP.md",
     "tool": "TOOL.md",
+    "position": "{id}.yaml",
 }
 
 
@@ -45,45 +48,72 @@ def _registry() -> dict[str, Any]:
 
 def _asset_id(kind: str, name: str) -> str:
     base = name.strip().lower().replace(" ", "-")
-    return base if kind == "expert" else f"{base}@1.0.0"
+    # 专家与岗位按 id 引用、不并存旧版本，所以不带版本后缀。
+    return base if kind in ("expert", "position") else f"{base}@1.0.0"
 
 
-def validate(kind: str, name: str, scope: list[str] | None = None) -> dict[str, Any]:
-    """算 id、查重、复制模板、生成草稿。不落盘。"""
+def _paths(kind: str, asset_id: str) -> tuple[str, str]:
+    """返回 (注册表 path, 文件相对路径)。
+
+    五类老资产是"目录 + 固定文件名"，注册表记目录；岗位卡是单文件，
+    注册表直接记文件，这样 onboard 的存在性校验一行逻辑就能覆盖两种。
+    """
+    base = KIND_DIRS[kind]
+    if kind == "position":
+        rel = f"{base}/{asset_id}.yaml"
+        return rel, rel
+    directory = f"{base}/{asset_id}"
+    return directory, f"{directory}/{FILENAMES[kind]}"
+
+
+def validate(
+    kind: str, name: str, scope: list[str] | None = None, extra: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """算 id、查重、复制模板、生成草稿。不落盘。
+
+    extra 用来填模板里的 {{project}} / {{expert}} / {{stage}} 这类占位；
+    没填的占位原样留给 Owner，机器不猜。
+    """
     if kind not in KIND_DIRS:
         return {"status": "FAIL", "code": "VALIDATION_FAILED", "message": f"未知类型 {kind}"}
     asset_id = _asset_id(kind, name)
     registry = _registry()
     if any(a.get("id") == asset_id for a in registry.get("assets", [])):
         return {"status": "FAIL", "code": "ASSET_EXISTS", "message": asset_id}
-    relative = f"{KIND_DIRS[kind]}/{asset_id}"
-    if (REPO_ROOT / relative).exists():
-        return {"status": "FAIL", "code": "ASSET_EXISTS", "message": relative}
+    registry_rel, file_rel = _paths(kind, asset_id)
+    if (REPO_ROOT / registry_rel).exists():
+        return {"status": "FAIL", "code": "ASSET_EXISTS", "message": registry_rel}
     template = TEMPLATES_DIR / f"{kind}.md"
     if not template.exists():
         return {"status": "FAIL", "code": "VALIDATION_FAILED", "message": f"缺模板 {template}"}
 
-    body = (
-        template.read_text(encoding="utf-8")
-        .replace("{{id}}", asset_id)
-        .replace("{{name}}", name)
-        .replace("{{scope}}", json.dumps(scope or []))
-    )
-    entry = {
+    values: dict[str, Any] = {"id": asset_id, "name": name, "scope": json.dumps(scope or [])}
+    values.update({k: v for k, v in (extra or {}).items() if v is not None})
+    body = template.read_text(encoding="utf-8")
+    for key, value in values.items():
+        body = body.replace("{{" + str(key) + "}}", str(value))
+
+    entry: dict[str, Any] = {
         "id": asset_id,
+        "name": str(values.get("name") or name),
         "kind": kind,
         "version": "1.0.0",
-        "path": relative,
+        "path": registry_rel,
         "used_by": [],
         "always_on": False,
         "verified_at": date.today().isoformat(),
     }
     if kind == "memory":
         entry["scope"] = scope or []
+    if kind == "position":
+        # 岗位的 used_by 是"谁占这个位子"，与资产的"挂在谁名下"同源，便于反查。
+        entry["used_by"] = [str(values["expert"])] if values.get("expert") else []
+        entry["project"] = str(values.get("project") or "")
+        entry["stage"] = str(values.get("stage") or "")
     plan = {
         "id": asset_id,
         "kind": kind,
-        "target": str(REPO_ROOT / relative / FILENAMES[kind]),
+        "target": str(REPO_ROOT / file_rel),
         "content": body,
         "registry_entry": entry,
     }
@@ -96,6 +126,17 @@ def simulate(asset_id: str) -> dict[str, Any]:
     entry = next((a for a in registry.get("assets", []) if a.get("id") == asset_id), None)
     if entry is None:
         return {"status": "FAIL", "code": "ASSET_NOT_FOUND", "message": asset_id}
+
+    if entry.get("kind") == "position":
+        # 岗位的影响面写在卡里，不用猜：占位专家 + 所属项目。
+        project = str(entry.get("project") or "")
+        return {
+            "status": "PASS",
+            "id": asset_id,
+            "affected_experts": sorted({str(x) for x in (entry.get("used_by") or []) if x}),
+            "affected_projects": [project] if project else [],
+        }
+
     affected_experts = list(entry.get("used_by") or [])
     affected_projects: list[str] = []
     staffing_root = REPO_ROOT / "08-staffing"
@@ -157,6 +198,8 @@ def main() -> None:
     p_validate.add_argument("--kind", required=True)
     p_validate.add_argument("--name", required=True)
     p_validate.add_argument("--scope", nargs="*", default=[])
+    # 模板里的占位由 Owner 用 --field 填，机器不猜 project / expert / stage。
+    p_validate.add_argument("--field", action="append", default=[], metavar="KEY=VALUE")
     p_simulate = sub.add_parser("simulate")
     p_simulate.add_argument("--id", required=True)
     p_deploy = sub.add_parser("deploy")
@@ -164,7 +207,19 @@ def main() -> None:
     p_deploy.add_argument("--authorization", default="")
     args = parser.parse_args()
     if args.command == "validate":
-        result = validate(args.kind, args.name, args.scope)
+        extra: dict[str, str] = {}
+        for item in args.field:
+            if "=" not in item:
+                result = {
+                    "status": "FAIL",
+                    "code": "VALIDATION_FAILED",
+                    "message": f"--field 要写成 KEY=VALUE，收到 {item}",
+                }
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return
+            key, value = item.split("=", 1)
+            extra[key.strip()] = value.strip()
+        result = validate(args.kind, args.name, args.scope, extra)
     elif args.command == "simulate":
         result = simulate(args.id)
     else:

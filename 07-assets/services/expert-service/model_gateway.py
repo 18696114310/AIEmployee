@@ -97,6 +97,7 @@ async def _openai_compatible(
     ]
     tools = tools or [SUBMIT_FINDING_SCHEMA]
     timeout = float(budget.get("timeout_s", 60))
+    max_tokens = int(budget.get("max_tokens") or 0)
     usage = {"input_tokens": 0, "output_tokens": 0}
     total = 0
 
@@ -109,6 +110,9 @@ async def _openai_compatible(
                 "tools": tools,
                 "tool_choice": {"type": "function", "function": {"name": TOOL_NAME}},
             }
+            # 上限要传给模型，不能只记在账本上等下一笔再拦。
+            if max_tokens > 0:
+                payload["max_tokens"] = max_tokens
             resp = await client.post(
                 f"{base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}"},

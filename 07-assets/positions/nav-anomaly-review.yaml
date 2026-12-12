@@ -1,0 +1,44 @@
+id: nav-anomaly-review
+name: 净值异常复核
+project: investment-system
+# 归属部门：净值异常由总经办盯，专家坐在 gm。
+dept: gm
+# 对应 07-assets/sop/nav-audit 的第 1 步：先判是不是真异常，再决定要不要往下走。
+stage: nav.anomaly_review
+expert: redteam
+
+# 只给建议，不碰主数据。投资系统自己决定要不要采信。
+authority: suggest
+budget:
+  max_tokens: 4000
+  timeout_s: 12
+
+# 净值异常是钱的事，拿不到结论就不放行，转人看。
+degrade: escalate
+
+# 置信度低于这条线就自动开一条待复核任务。
+review_below: 0.6
+
+question_template: |
+  投资管理系统上报净值异常。
+  当前净值 {payload.nav}，基线 {payload.baseline}，偏差 {payload.deviation}。
+  context.refs 里是本次异常的引用（对账批次、订单、日志），需要时按引用去取，不要凭空补数据。
+  按净值异常排查流程第 1 步判断：这是真异常，还是取数或估值口径的问题？
+  给出依据，不要修改任何数据。
+
+verdict_rules:
+  # AI 只要声称自己执行了改动，就是越界，直接拦。
+  block:
+    all:
+      - { field: proposed_change.executed, op: eq, value: true }
+  # 置信度不够、或建议里出现改数动作，交人复核。
+  review:
+    any:
+      - { field: confidence, op: lt, value: 0.6 }
+      - { field: proposed_change.action, op: contains, value: 改写 }
+      - { field: proposed_change.action, op: contains, value: 回写 }
+
+acceptance:
+  - 结论必须落到"真异常 / 数据问题 / 证据不足"三者之一
+  - 依据能对应到 refs 里的具体条目，不接受泛泛而谈
+  - proposed_change 只描述该做什么，不含执行结果

@@ -3,12 +3,19 @@ version: 1
 requesters:
   - id: investment-system
     api_key_env: INVESTMENT_SYSTEM_API_KEY
-    allowed_experts: [redteam, senior-dev, reviewer]
+    # 与 08-staffing/investment-system 的编制一致：gm 有 redteam 与 data-researcher，
+    # rd 有 senior-dev，reviewer 是两个部门的部长。漏一个，调用方就会拿到 403。
+    allowed_experts: [redteam, data-researcher, senior-dev, reviewer]
     allowed_projects: [investment-system]
+    # 老调用方仍有不带岗位的请求，灰度期先不强求。
+    require_position: false
     budget_default:
       max_tokens: 4000
       timeout_s: 60
   - id: internal-web
     api_key_env: INTERNAL_WEB_API_KEY
     allowed_experts: [redteam, senior-dev, reviewer]
+    # 中间调用方：替投资系统发请求，归属落回投资系统。
     allowed_projects: [investment-system]
+    # 新接入方一律走岗位卡：问法与放行规则留在本仓，不跟着前端代码走。
+    require_position: true

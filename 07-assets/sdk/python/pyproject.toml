@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aiemployee-sdk"
+version = "0.1.0"
+description = "AIEmployee 接入 SDK：给业务系统提供 ask / report / attach 三个原语"
+requires-python = ">=3.10"
+# 运行时零第三方依赖。读 yaml 配置是可选能力，见下。
+dependencies = []
+
+[project.optional-dependencies]
+yaml = ["PyYAML>=6"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["aiemployee_sdk*"]

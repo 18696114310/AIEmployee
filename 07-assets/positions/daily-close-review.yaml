@@ -1,0 +1,40 @@
+id: daily-close-review
+name: 收盘复盘
+project: investment-system
+# 归属部门：结论要落到具体部门头上，不能只到项目这一层。
+dept: gm
+# 对应 policies/triggers.yaml 的 weekday-close-review：工作日收盘后看一眼今天有没有跑偏。
+stage: nav.daily_close
+expert: redteam
+
+# 观察位：只读，不出现在任何决策链上，结论进建议区由人看。
+authority: read
+budget:
+  max_tokens: 3000
+  timeout_s: 10
+
+# 复盘漏一次不影响交易，放行并记 degraded，别让人为了等它去盯盘。
+degrade: pass
+
+# 置信度低于这条线就自动开一条待复核任务，不再只是记个事件。
+review_below: 0.5
+
+question_template: |
+  收盘复盘。今天的盘中结论与收盘净值偏差见 {payload.summary}，明细引用在 context.refs。
+  只回答两件事：今天的结论里哪一条被收盘数据推翻；明天开盘前需要人看一眼的是什么。
+  不要提出自动改动的建议。
+
+verdict_rules:
+  # 只读岗位，一旦 AI 声称执行了改动就是越界。
+  block:
+    all:
+      - { field: proposed_change.executed, op: eq, value: true }
+  # 复盘本来就是给人看的，置信度低也不算异常，只标出来。
+  review:
+    any:
+      - { field: confidence, op: lt, value: 0.5 }
+
+acceptance:
+  - 指出被推翻的结论是哪一条，指名道姓
+  - 明天要看的事不超过三条
+  - 不含任何自动改动建议

@@ -74,7 +74,8 @@ def test_async_polling(data_dir):
         assert resp.json()["status"] == "accepted"
         got = None
         for _ in range(50):
-            poll = client.get("/investigate/run-async")
+            # 读结论要带钥匙：没有身份就没有这笔账。
+            poll = client.get("/investigate/run-async", headers=HEADERS)
             if poll.status_code == 200:
                 got = poll.json()
                 break

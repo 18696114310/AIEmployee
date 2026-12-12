@@ -15,5 +15,9 @@
 ## 在岗卡
 `08-staffing/<project-id>/<dept-id>.yaml`，部门 id 取五个固定值之一：总经办 `gm`、综合部 `general`、市场部 `market`、产品部 `product`、研发部 `rd`。
 
+## 岗位
+`<英文名>`，全小写连字符，落点 `07-assets/positions/<id>.yaml`。一个环节一张卡，按 id 被项目和接入方引用，**不带版本后缀**——位子的权限升级是覆盖写，不是并存新旧两版。
+文件名与卡里的 `id` 必须一致；`stage` 用 `<project>.<场景>.<环节>`，需要覆盖一族环节时只允许末尾一级通配（如 `nav.*`）。
+
 ## 校验
 `validate` 按以上规则算 id，检查重名与目录冲突；不合法直接 FAIL，不进 deploy。

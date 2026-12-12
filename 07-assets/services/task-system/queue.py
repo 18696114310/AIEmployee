@@ -107,6 +107,44 @@ def create_task(
     return {"task_id": task_id, "status": status}
 
 
+def create_review_task(
+    task_id: str,
+    project: str,
+    title: str,
+    acceptance: list[str] | None = None,
+    expert: str = "",
+    run_id: str = "",
+) -> dict[str, Any]:
+    """结论置信度不够时开一条待复核任务：部长看得见，能认领、能关。
+
+    与 create_task 的区别只在初始状态。结论已经出来了，等的不是干活，
+    而是有人看一眼，所以直接进 review_pending，不当成待认领的活。
+    """
+    init_db()
+    now = _now()
+    items = list(acceptance or [])
+    items.append(
+        f"结论置信度低于复核线，原始 run_id：{run_id}" if run_id else "结论置信度低于复核线"
+    )
+    with sqlite3.connect(db_path()) as conn:
+        conn.execute(
+            """INSERT OR IGNORE INTO tasks
+               (id, project, title, acceptance_json, status, worker, severity, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'review_pending', ?, 'major', ?, ?)""",
+            (
+                task_id,
+                project,
+                title,
+                json.dumps(items, ensure_ascii=False),
+                expert or None,
+                now,
+                now,
+            ),
+        )
+    append_event(task_id, "created", {"status": "review_pending", "worker": expert})
+    return {"task_id": task_id, "status": "review_pending"}
+
+
 def claim(worker: str) -> dict[str, Any] | None:
     """一个事务里查状态 + 置 in_progress，两人同时领只有一个成功。"""
     init_db()

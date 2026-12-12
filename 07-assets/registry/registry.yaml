@@ -30,7 +30,7 @@ assets:
     kind: skill
     version: 1.0.0
     path: 07-assets/skills/variance-triage@1.0.0
-    used_by: [reviewer]
+    used_by: [redteam, reviewer]
     always_on: false
     tags: [变数, 异常, 风险, 阻塞]
     verified_at: 2026-12-10
@@ -40,7 +40,7 @@ assets:
     version: 1.0.0
     path: 07-assets/memory/investment-system
     scope: [investment-system]
-    used_by: [senior-dev]
+    used_by: [redteam, senior-dev, reviewer]
     always_on: false
     verified_at: 2026-12-10
   - id: investigate@1.0.0
@@ -48,7 +48,7 @@ assets:
     kind: sop
     version: 1.0.0
     path: 07-assets/sop/investigate
-    used_by: [senior-dev, reviewer]
+    used_by: [redteam, senior-dev, reviewer]
     always_on: false
     verified_at: 2026-12-10
   - id: nav-audit@1.0.0
@@ -64,7 +64,8 @@ assets:
     kind: tool
     version: 1.0.0
     path: 07-assets/tools/read-context
-    used_by: []
+    # 只读工具，装配器给每个专家都挂；名单写全，免得归属页看起来是空的。
+    used_by: [redteam, senior-dev, data-researcher]
     always_on: false
     verified_at: 2026-12-10
   - id: data-researcher
@@ -74,3 +75,23 @@ assets:
     path: 06-experts/data-researcher
     used_by: []
     always_on: false
+  - id: nav-anomaly-review
+    name: 净值异常复核
+    kind: position
+    version: 1.0.0
+    path: 07-assets/positions/nav-anomaly-review.yaml
+    used_by: [redteam]
+    always_on: false
+    project: investment-system
+    stage: nav.anomaly_review
+    verified_at: 2026-12-12
+  - id: daily-close-review
+    name: 收盘复盘
+    kind: position
+    version: 1.0.0
+    path: 07-assets/positions/daily-close-review.yaml
+    used_by: [redteam]
+    always_on: false
+    project: investment-system
+    stage: nav.daily_close
+    verified_at: 2026-12-12
