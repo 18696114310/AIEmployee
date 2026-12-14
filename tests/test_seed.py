@@ -149,3 +149,37 @@ def test_preexisting_file_is_reported_once_and_never_overwritten(tmp_path):
     assert report2["drifted"] == []
     assert mount.read_text(encoding="utf-8") == "老镜像或人改的"
 
+
+
+def test_index_file_only_gets_missing_entries(tmp_path, monkeypatch):
+    """registry 是派生索引：镜像里新增的条目要补进来，卷里已有的（含人加的）一条不动。"""
+    # 测试只挂了 06-experts 一个目标，把索引规则指到它的相对路径上
+    monkeypatch.setattr(seed, "DERIVED", ("06-experts/registry.yaml",))
+    mount = tmp_path / "mounts" / "06-experts" / "registry.yaml"
+    mount.parent.mkdir(parents=True)
+    mount.write_text(
+        "version: 1\nassets:\n- id: redteam\n  kind: expert\n  path: 06-experts/redteam\n"
+        "- id: hand-made\n  kind: skill\n  path: 07-assets/skills/hand-made\n",
+        encoding="utf-8",
+    )
+    defaults = _defaults(tmp_path, {
+        "06-experts/registry.yaml": (
+            "version: 1\nassets:\n"
+            "- id: redteam\n  name: 改过名字也不该覆盖\n  path: 06-experts/redteam\n"
+            "- id: topic-strategist\n  kind: expert\n  path: 06-experts/topic-strategist\n"
+            "- id: release-steward\n  kind: expert\n  path: 06-experts/release-steward\n"
+        ),
+    })
+    report = {}
+    _apply(tmp_path, defaults=defaults, report=report)
+
+    assert report["merged"] == ["06-experts/registry.yaml"]
+    text = mount.read_text(encoding="utf-8")
+    assert "hand-made" in text  # 人加的还在
+    assert "改过名字也不该覆盖" not in text  # 已有条目不被镜像覆盖
+    assert "topic-strategist" in text and "release-steward" in text
+    # 幂等：再跑一次没有要补的
+    report2 = {}
+    _apply(tmp_path, defaults=defaults, report=report2)
+    assert report2["merged"] == []
+

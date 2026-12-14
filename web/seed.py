@@ -37,6 +37,11 @@ TARGETS: tuple[tuple[str, str], ...] = (
     ("07-assets/registry", "/app/07-assets/registry"),
 )
 
+# 索引类文件：内容是「磁盘上有什么」的派生结果，只许补缺，不许删改。
+# registry.yaml 由各个写入方追加条目维护，镜像里新增的资产不会自己进卷——
+# 线上就少过 13 条（8 个漫画专家 + 4 张岗位卡），后果是设置部长报「未登记」。
+DERIVED = ("07-assets/registry/registry.yaml",)
+
 
 def _state_path() -> Path:
     root = Path(os.getenv("AIEMPLOYEE_DATA_DIR", "/data"))
@@ -77,6 +82,48 @@ def _hash(path: Path) -> str:
         return ""
 
 
+def _id_blocks(text: str) -> dict[str, str]:
+    """按 `- id:` 把注册表切成 {id: 原文块}，用于只增不改地合并。"""
+    out: dict[str, str] = {}
+    current, buf = "", []
+
+    def flush() -> None:
+        if current:
+            out[current] = "".join(buf)
+
+    for line in text.splitlines(keepends=True):
+        if line.startswith("- id: "):
+            flush()
+            current = line[len("- id: ") :].strip()
+            buf = [line]
+        elif current:
+            buf.append(line)
+    flush()
+    return out
+
+
+def _merge_index(source: Path, dest: Path) -> list[str]:
+    """把镜像里有、卷里没有的条目补进索引；已有条目一字不动。"""
+    try:
+        src = _id_blocks(source.read_text(encoding="utf-8"))
+        text = dest.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    have = _id_blocks(text)
+    missing = [i for i in src if i not in have]
+    if not missing:
+        return []
+    merged = text if text.endswith("\n") else text + "\n"
+    for item in missing:
+        block = src[item]
+        merged += block if block.endswith("\n") else block + "\n"
+    try:
+        dest.write_text(merged, encoding="utf-8")
+    except OSError:
+        return []
+    return missing
+
+
 def apply(
     defaults: Path | None = None,
     targets: Iterable[tuple[str, str]] = TARGETS,
@@ -91,6 +138,7 @@ def apply(
     out = report if report is not None else {}
     out.setdefault("followed", [])
     out.setdefault("drifted", [])
+    out.setdefault("merged", [])
     if os.getenv("AIEMPLOYEE_SEED", "").strip().lower() in ("off", "0", "false", "no"):
         return []
     source = Path(defaults or DEFAULTS_DIR)
@@ -113,6 +161,12 @@ def apply(
             dest = dest_root / path.relative_to(base)
             if dest.exists():
                 seen.add(rel)
+                if rel in DERIVED:
+                    # 索引只补缺：卷里已有哪条就不动哪条，人在上面追加的条目也不会丢
+                    missing = _merge_index(path, dest)
+                    if missing:
+                        out["merged"].append(rel)
+                    continue
                 if rel in owned:
                     continue  # 归用户：不看、不报、不碰
                 current, incoming = _hash(dest), _hash(path)
@@ -151,7 +205,7 @@ def apply(
             hashes[rel] = _hash(dest) or _hash(path)
             added.append(rel)
 
-    if added or out["followed"] or out["drifted"] or not state_file.exists():
+    if added or out["followed"] or out["drifted"] or out["merged"] or not state_file.exists():
         _save_state(
             state_file,
             {
@@ -172,6 +226,9 @@ def apply_and_log(log=print) -> list[str]:
     followed = report.get("followed") or []
     if followed:
         log(f"定义层跟随镜像更新 {len(followed)} 个文件：{', '.join(followed[:8])}{' …' if len(followed) > 8 else ''}")
+    merged = report.get("merged") or []
+    if merged:
+        log(f"资产索引补齐条目：{', '.join(merged)}")
     drifted = report.get("drifted") or []
     if drifted:
         # 只报一次：这说明卷里的内容与镜像不同，可能是人改的，也可能是旧镜像留下的。
