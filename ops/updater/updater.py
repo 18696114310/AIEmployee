@@ -301,7 +301,7 @@ def main() -> None:
 
     code, out = run("docker", "compose", "version", timeout=30)
     if code != 0:
-        log(f"没有 docker compose 插件：{tail(out, 120)}")
+        log(f"docker CLI 用不了（{tail(out, 120)}）：compose 里要把宿主机的 /usr/bin/docker 与 cli-plugins 挂进来")
     log(f"待命：{UPDATE_DIR} · 服务 {' '.join(SERVICES)} · 定时 {AUTO_INTERVAL}s")
 
     last_auto = 0.0

@@ -99,6 +99,10 @@ services:
       APP_REGISTRY_TOKEN: ${APP_REGISTRY_TOKEN:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      # 主镜像里只有 python，没有 docker CLI。借宿主机这两个二进制比自己造一个镜像省事：
+      # 都是 Go 编译的，架构天然一致；apt 装的路径就在这两个位置，换发行版用下面的变量覆盖。
+      - ${DOCKER_CLI:-/usr/bin/docker}:/usr/local/bin/docker:ro
+      - ${DOCKER_CLI_PLUGINS:-/usr/libexec/docker/cli-plugins}:/usr/local/lib/docker/cli-plugins:ro
       # compose 文件与 .env 只读挂进来：改过 .env 也能一并生效
       - .:/proj:ro
       - data:/data
