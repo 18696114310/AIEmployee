@@ -516,3 +516,41 @@ def test_expert_index_carries_ownership(client):
     rows = client.get("/api/experts").json()
     reviewer = next(r for r in rows if r["id"] == "reviewer")
     assert reviewer["used_by"] == ["investment-system"]
+
+
+def test_project_draft_accepts_fixed_ministers(client):
+    """固定部长可跨项目任同一部门部长：新建项目默认带入五位部长时草稿能过。"""
+    spec = {
+        "project": "fixed-ministers-demo",
+        "name": "固定部长演示",
+        "departments": [
+            {"id": "gm", "minister": "reviewer", "experts": []},
+            {"id": "general", "minister": "zong-he-bu", "experts": []},
+            {"id": "market", "minister": "shi-chang-bo", "experts": []},
+            {"id": "product", "minister": "chan-ping-bo", "experts": []},
+            {"id": "rd", "minister": "yan-fa-bu", "experts": []},
+        ],
+        "channels": ["web"],
+    }
+    result = client.post("/api/projects/draft", json=spec).json()
+    assert result["status"] == "DRAFT", result
+    cards = [
+        d for d in result["plan"]["drafts"]
+        if "08-staffing" in d["target"].replace("\\", "/")
+    ]
+    assert len(cards) == 5
+    joined = "".join(d["payload"] for d in cards)
+    assert "minister: reviewer" in joined
+    assert "minister: yan-fa-bu" in joined
+
+
+def test_set_minister_allows_fixed_minister_across_projects(client, tmp_path, monkeypatch):
+    """reviewer 归属投资项目，但他是总经办固定部长：别的项目设他为总经办部长放行。"""
+    (tmp_path / "08-staffing" / "temp-proj").mkdir(parents=True)
+    monkeypatch.setattr(gateway.staffing_edit, "STAFFING_ROOT", tmp_path / "08-staffing")
+    resp = client.post(
+        "/api/projects/temp-proj/depts/gm/minister", json={"expert_id": "reviewer"}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["minister"] == "reviewer"
+

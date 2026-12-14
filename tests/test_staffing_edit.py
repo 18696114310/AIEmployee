@@ -79,3 +79,12 @@ def test_write_is_audited(edit_mod, data_dir):
     assert audit.exists()
     text = audit.read_text(encoding="utf-8")
     assert "staffing.add_expert" in text and "gm:data-researcher" in text
+
+
+def test_add_expert_rejects_fixed_minister(edit_mod):
+    """固定部长不进专家席：评审官是总经办固定部长，不能加到别的部门当专家。"""
+    mod, card = edit_mod
+    with pytest.raises(mod.EditError) as e:
+        mod.add_expert("investment-system", "rd", "reviewer", requester="test")
+    assert e.value.code == "IS_MINISTER"
+

@@ -5,20 +5,29 @@
 # 页面上就出现英文 id、错名字、以及只在某个文件里存在的"第六个部门"。
 #
 # id 固定不改（03-naming/schemas.md）：在岗卡文件名、编制卡 dept 字段都用它。
+#
+# minister：部门固定部长，公司级常设岗。新建项目时默认接入该部门这一位，
+# 设置部长时下拉只给这一位。它允许跨项目担任同一部门的部长（不受 used_by
+# 借人限制）；专家席仍按项目归属校验，不许借人。
 version: 1
 departments:
   - id: gm
     name: 总经办
     role: 统筹 · 决策支持
+    minister: reviewer
   - id: general
     name: 综合部
     role: 行政 · 综合保障
+    minister: zong-he-bu
   - id: market
     name: 市场部
     role: 市场 · 客户拓展
+    minister: shi-chang-bo
   - id: product
     name: 产品部
     role: 产品 · 需求定义
+    minister: chan-ping-bo
   - id: rd
     name: 研发部
     role: 研发 · 技术交付
+    minister: yan-fa-bu

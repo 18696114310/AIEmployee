@@ -141,19 +141,24 @@ def owner_of(expert_id: str) -> list[str]:
     return [str(x).strip() for x in (front.get("used_by") or []) if str(x).strip()]
 
 
-def _check_owner(project_id: str, expert_id: str) -> None:
+def _check_owner(project_id: str, expert_id: str, dept: str = "", role: str = "") -> None:
     """人必须是这个项目自己的。
 
     卡上 used_by 写着别的项目，就是借人：他不在本项目的发牌名单里，调一次 403，
     结论还会落到别人头上。自检能事后报出来，但排班这一层要当场拒绝——
     否则页面上安排得下去，活却干不了。
+
+    例外：部门固定部长是公司级常设岗，允许跨项目担任同一部门部长；专家席不豁免。
     """
     used_by = owner_of(expert_id)
-    if used_by and project_id not in used_by:
-        raise EditError(
-            "EXPERT_BORROWED",
-            f"{expert_id} 归属 {'/'.join(used_by)}，不属于 {project_id}",
-        )
+    if not used_by or project_id in used_by:
+        return
+    if role == "minister" and department_defs.is_default_minister(dept, expert_id):
+        return
+    raise EditError(
+        "EXPERT_BORROWED",
+        f"{expert_id} 归属 {'/'.join(used_by)}，不属于 {project_id}",
+    )
 
 
 def set_minister(
@@ -166,7 +171,7 @@ def set_minister(
     """
     expert_id = _check_expert(expert_id)
     _check_registered(expert_id)
-    _check_owner(project_id, expert_id)
+    _check_owner(project_id, expert_id, dept, "minister")
     card = _path(project_id, dept, create=True, requester=requester)
     spec = _read(card)
     old = str(spec.get("minister") or "")
@@ -193,7 +198,9 @@ def set_minister(
 def add_expert(project_id: str, dept: str, expert_id: str, requester: str = "web") -> dict[str, Any]:
     """把一位已存在的专家加到部门座位上。重复添加直接返回现状，不重复写盘。"""
     expert_id = _check_expert(expert_id)
-    _check_owner(project_id, expert_id)
+    if expert_id in set(department_defs.ministers().values()):
+        raise EditError("IS_MINISTER", "部门固定部长不进专家席")
+    _check_owner(project_id, expert_id, dept, "expert")
     card = _path(project_id, dept, create=True, requester=requester)
     spec = _read(card)
     experts = [str(x) for x in (spec.get("experts") or [])]

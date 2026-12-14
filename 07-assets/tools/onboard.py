@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,10 @@ REPO_ROOT = ASSETS_DIR.parent
 REGISTRY_PATH = ASSETS_DIR / "registry" / "registry.yaml"
 POSITIONS_DIR = ASSETS_DIR / "positions"
 PROVISION_PATH = REPO_ROOT / "provision.yaml"
+GOVERNANCE_DIR = ASSETS_DIR / "services" / "governance"
+if str(GOVERNANCE_DIR) not in sys.path:
+    sys.path.insert(0, str(GOVERNANCE_DIR))
+import departments as department_defs  # noqa: E402
 SCAN_DIRS = {
     "expert": (REPO_ROOT / "06-experts", "expert.md"),
     "skill": (REPO_ROOT / "07-assets" / "skills", "SKILL.md"),
@@ -193,7 +198,9 @@ def _staffing_issues() -> tuple[list[dict[str, str]], list[dict[str, str]], list
                 used_by = {str(x).strip() for x in (meta.get("used_by") or []) if str(x).strip()}
                 if status != "active":
                     add(warns, "roster_inactive_expert", project, f"{dept} 的{role} {name} 状态是 {status}，能调但内容不可用", name)
-                if used_by and project not in used_by:
+                # 部门固定部长是公司级常设岗：跨项目任同一部门部长不算借人。
+                fixed_seat = role == "minister" and name == department_defs.default_minister(dept)
+                if not fixed_seat and used_by and project not in used_by:
                     # 归属白纸黑字写着别的项目，就是借人：约定是每个项目的人各自独立。
                     add(
                         errors,
@@ -202,7 +209,7 @@ def _staffing_issues() -> tuple[list[dict[str, str]], list[dict[str, str]], list
                         f"{dept} 的{role} {name} 归属 {'/'.join(sorted(used_by))}，不属于 {project}",
                         name,
                     )
-                elif not used_by:
+                elif not fixed_seat and not used_by:
                     add(warns, "roster_unclaimed_expert", project, f"{dept} 的{role} {name} 未登记归属（used_by 为空）", name)
                 # 专家的牌要在本项目的某个调用方手里，否则一调就是 403 EXPERT_NOT_ALLOWED。
                 if role == "expert" and allowed_union and name not in allowed_union:

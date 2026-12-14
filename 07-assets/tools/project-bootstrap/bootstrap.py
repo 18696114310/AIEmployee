@@ -63,19 +63,23 @@ def bootstrap_spec(
     for dept in spec.get("departments", []):
         minister = dept.get("minister", "")
         experts = dept.get("experts") or []
-        for expert in [minister, *experts]:
+        fixed_minister = department_defs.default_minister(str(dept.get("id") or ""))
+        for expert, role in [(minister, "minister"), *((e, "expert") for e in experts)]:
             if not expert:
                 continue
             card = REPO_ROOT / "06-experts" / expert / "expert.md"
             if expert not in registry_ids or not card.exists():
                 return {"status": "FAIL", "code": "EXPERT_CARD_MISSING", "message": expert}
             # 归属写着别的项目就是借人：他不在本项目的发牌名单里，接进来也调不动。
-            used_by = owner(expert)
-            if used_by and project not in used_by:
+            # 例外：部门固定部长是公司级常设岗，允许跨项目担任同一部门部长；
+            # 专家席不豁免，仍按项目归属校验。
+            borrowed = owner(expert)
+            exempt = role == "minister" and bool(fixed_minister) and expert == fixed_minister
+            if borrowed and project not in borrowed and not exempt:
                 return {
                     "status": "FAIL",
                     "code": "EXPERT_BORROWED",
-                    "message": f"{expert} 归属 {'/'.join(used_by)}，不属于 {project}",
+                    "message": f"{expert} 归属 {'/'.join(borrowed)}，不属于 {project}",
                 }
         if minister in experts or len(experts) != len(set(experts)):
             return {"status": "FAIL", "code": "SEAT_CONFLICT", "message": dept.get("id", "")}

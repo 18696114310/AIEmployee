@@ -55,3 +55,18 @@ def test_frontend_has_no_hardcoded_minister_roster():
     text = (REPO_ROOT / "web" / "app.js").read_text(encoding="utf-8")
     assert "DEPT_MINISTER" not in text
     assert "MINISTER_IDS" not in text
+
+
+def test_registry_declares_fixed_ministers():
+    """每个部门一位固定部长：新建项目默认接入，设置部长下拉只给这一位。"""
+    module = _departments()
+    rows = {d["id"]: d for d in module.load()}
+    assert rows["gm"]["minister"] == "reviewer"
+    assert rows["general"]["minister"] == "zong-he-bu"
+    assert rows["market"]["minister"] == "shi-chang-bo"
+    assert rows["product"]["minister"] == "chan-ping-bo"
+    assert rows["rd"]["minister"] == "yan-fa-bu"
+    assert module.default_minister("rd") == "yan-fa-bu"
+    assert module.is_default_minister("gm", "reviewer") is True
+    assert module.is_default_minister("gm", "zong-he-bu") is False
+
