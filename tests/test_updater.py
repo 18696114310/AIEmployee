@@ -172,3 +172,23 @@ def test_compose_passes_override_file_too(sandbox, tmp_path, monkeypatch):
     updater.compose("up", "-d")
     assert seen[0][:2] == ("docker", "compose")
     assert seen[0].count("-f") == 2
+
+
+def test_entrypoint_hands_volumes_back_to_app():
+    """卷里的文件可能不属于 app，容器得起于 root 先 chown 再降权，否则改排班写不进去。
+
+    updater 要碰 docker.sock，必须在 compose 里覆盖 entrypoint 保住 root。
+    """
+    import yaml
+
+    entry = (REPO_ROOT / "ops" / "entrypoint.sh").read_text(encoding="utf-8")
+    assert "chown -R" in entry and "setpriv" in entry
+    assert "/app/08-staffing" in entry and "/data" in entry
+
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    services = compose["services"]
+    assert services["updater"].get("entrypoint"), "updater 不能被镜像 entrypoint 降权"
+    assert services["updater"].get("user") == "0:0"
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "ENTRYPOINT" in dockerfile and "\nUSER app\n" not in dockerfile
+

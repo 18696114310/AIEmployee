@@ -35,12 +35,15 @@ RUN mkdir -p /opt/aiemployee-defaults/07-assets \
     && cp -a 07-assets/positions 07-assets/sop 07-assets/policies \
              07-assets/skills 07-assets/registry /opt/aiemployee-defaults/07-assets/
 
-# 不用 root 跑：这人天天点「更新」，容器里多给它一条 root 权限没必要。
+# 运行期不以 root 干活：业务进程统一降到 app（10001）。但容器得先以 root 起步，
+# 由 entrypoint 把命名卷里的属主交还给 app——卷里的文件可能来自旧镜像（root）或
+# 从宿主机拷进来（uid 1000），否则写得动的只有读权限，改部长会 WRITE_FAILED。
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
     && mkdir -p /data \
+    && chmod +x /app/ops/entrypoint.sh \
     && chown -R app:app /app /data /opt/aiemployee-defaults
 
-USER app
+ENTRYPOINT ["/app/ops/entrypoint.sh"]
 
 EXPOSE 8000
 

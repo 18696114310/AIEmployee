@@ -80,7 +80,8 @@ services:
     restart: unless-stopped
     # 要读 /var/run/docker.sock，只能 root；它只跑一个几十行的脚本，不接外部请求
     user: "0:0"
-    command: ["python3", "-u", "/app/ops/updater/updater.py"]
+    # 镜像的 entrypoint 会把进程降权成 app；这里直接覆盖掉，别把 root 丢了
+    entrypoint: ["python3", "-u", "/app/ops/updater/updater.py"]
     environment:
       UPDATE_DIR: /data/update
       # 用和宿主机一样的绝对路径挂仓库：嵌套 compose 解析 ./web、env_file、override
