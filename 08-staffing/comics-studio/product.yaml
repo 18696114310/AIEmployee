@@ -1,6 +1,7 @@
 project: comics-studio
 dept: product
-minister: topic-strategist
-# 稿件复核查的是事实依据与情节逻辑，属于内容产出这一侧，不是市场。
+minister: chan-ping-bo
+# 产品部部长是公司级常设岗（departments.yaml: product → chan-ping-bo），可跨项目任同一部门部长；
+# 稿件复核与选题策略以专家身份在编。
 status: active
-experts: [content-reviewer]
+experts: [content-reviewer, topic-strategist]

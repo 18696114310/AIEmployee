@@ -1,7 +1,7 @@
 project: comics-studio
 dept: market
-# 增长是这条线的主责，由增长诊断师坐部长位；复盘与合规以专家身份在编。
-# 效果分析师原先挂在研发部——他算的是发布后的基线与归因，归市场这条线。
-minister: growth-diagnostician
+# 市场部部长是公司级常设岗（departments.yaml: market → shi-chang-bo），可跨项目任同一部门部长；
+# 增长诊断师转为本部门专家，复盘与合规同在编。
+minister: shi-chang-bo
 status: active
-experts: [effect-analyst, compliance-auditor]
+experts: [effect-analyst, compliance-auditor, growth-diagnostician]

@@ -178,6 +178,22 @@ def _staffing_issues() -> tuple[list[dict[str, str]], list[dict[str, str]], list
         for dept in sorted(declared - {str(c.get("dept") or "").strip() for c in cards}):
             add(warns, "department_empty", project, f"{dept} 已声明但还没有在岗卡", dept)
 
+        # 3.5 部长与部门对不上：部门固定部长是公司级常设岗（departments.yaml），
+        #     在岗卡写成别人时，页面上就是这个人坐部长位，而且不会被任何校验拦住。
+        for card in cards:
+            dept = str(card.get("dept") or "").strip()
+            fixed = department_defs.default_minister(dept)
+            current = str(card.get("minister") or "").strip()
+            if fixed and current and current != fixed:
+                add(
+                    warns,
+                    "roster_minister_mismatch",
+                    project,
+                    f"{dept} 的部长是 {current}，该部门固定部长是 {fixed}，页面上会对不上部门",
+                    dept,
+                )
+
+
         roster = {name for card in cards for name, _ in _members(card)}
         # 一个项目可以有多个调用方，各自发牌范围不同；编制成员只要有一个调用方能调到他，
         # 就不算死位。全都调不到才是错——人坐在那里，牌没发出去。
