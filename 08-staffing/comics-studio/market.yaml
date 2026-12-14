@@ -1,6 +1,7 @@
 project: comics-studio
 dept: market
-# 增长是这条线的主责，由增长诊断师坐部长位；复核与合规以专家身份在编。
+# 增长是这条线的主责，由增长诊断师坐部长位；复盘与合规以专家身份在编。
+# 效果分析师原先挂在研发部——他算的是发布后的基线与归因，归市场这条线。
 minister: growth-diagnostician
 status: active
-experts: [content-reviewer, compliance-auditor]
+experts: [effect-analyst, compliance-auditor]

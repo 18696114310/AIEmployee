@@ -39,24 +39,37 @@ let assetKind = 'expert';
 let pendingExpert = null;
 let assessmentCache = {};
 
-const DEPT_NAME = { gm: '总经办', general: '综合部', market: '市场部', product: '产品部', rd: '研发部' };
-const DEPT_KEYS = ['gm', 'general', 'market', 'product', 'rd'];
-const DEPT_ROLE = {
+// 部门清单的真源是 07-assets/registry/departments.yaml，由 /api/catalog 下发。
+// 这里只是首屏加载前的占位，applyDeptDefs() 会用服务端那份覆盖它。
+// 以前这几个常量各自写死：改一处漏两处，页面上就出现英文 id 和空部门。
+let DEPT_NAME = { gm: '总经办', general: '综合部', market: '市场部', product: '产品部', rd: '研发部' };
+let DEPT_KEYS = ['gm', 'general', 'market', 'product', 'rd'];
+let DEPT_ROLE = {
   gm: '统筹 · 决策支持', general: '行政 · 综合保障', market: '市场 · 客户拓展',
   product: '产品 · 需求定义', rd: '研发 · 技术交付',
 };
-// 部门浅色底：用现有语义 token，深浅主题自动跟随
+// 部门浅色底：用现有语义 token，深浅主题自动跟随。未知部门按顺序取色，不至于没底色。
+const DEPT_TONES = [
+  ['--accent-bg', '--accent'], ['--info-bg', '--info'], ['--warning-bg', '--warning'],
+  ['--purple-bg', '--purple'], ['--success-bg', '--success'],
+];
 const DEPT_TONE = {
-  gm: ['--accent-bg', '--accent'], general: ['--info-bg', '--info'],
-  market: ['--warning-bg', '--warning'], product: ['--purple-bg', '--purple'],
-  rd: ['--success-bg', '--success'],
+  gm: DEPT_TONES[0], general: DEPT_TONES[1], market: DEPT_TONES[2],
+  product: DEPT_TONES[3], rd: DEPT_TONES[4],
 };
-// 各部门的固定部长：管人的人选不自由挑，建项目时一并接入，之后也只认这位。
-const DEPT_MINISTER = {
-  gm: 'reviewer', general: 'zong-he-bu', market: 'shi-chang-bo',
-  product: 'chan-ping-bo', rd: 'yan-fa-bu',
-};
-const MINISTER_IDS = Object.values(DEPT_MINISTER);
+const deptTone = (id, i = 0) => DEPT_TONE[id] || DEPT_TONES[i % DEPT_TONES.length];
+
+function applyDeptDefs(defs) {
+  if (!Array.isArray(defs) || !defs.length) return;
+  const rows = defs.filter((d) => d && d.id).map((d) => ({
+    id: String(d.id), name: String(d.name || d.id), role: String(d.role || ''),
+  }));
+  if (!rows.length) return;
+  DEPT_KEYS = rows.map((d) => d.id);
+  DEPT_NAME = {};
+  DEPT_ROLE = {};
+  rows.forEach((d) => { DEPT_NAME[d.id] = d.name; DEPT_ROLE[d.id] = d.role; });
+}
 const KIND_NAME = { expert: '专家', skill: '技能', memory: '记忆', sop: 'SOP', tool: 'tool' };
 const KIND_ICON = { expert: '◈', skill: '◐', memory: '▤', sop: '≡', tool: '⌘' };
 const STATUS_TEXT = { busy: '任务中', idle: '空闲', off: '休息' };
@@ -1377,18 +1390,24 @@ async function openSetMinister(dept) {
   const d = staffDeptData.find((x) => x.dept === dept);
   const taken = new Set([...(d?.experts || []).map((e) => e.id)]);
   const current = d?.minister?.id || '';
-  // 部长是各部固定人选，下拉里只给这一位，不让改选别的专家。
-  const fixed = DEPT_MINISTER[dept];
-  const pool = fixed ? (all || []).filter((x) => x.id === fixed) : (all || []).filter((x) => x.id !== current);
+  // 候选人只从「本项目自己的人」里出：归属写着别的项目的人借过来也调不动，
+  // 一调就是 403 EXPERT_NOT_ALLOWED，结论还会落到别人头上。
+  const pool = (all || []).filter((x) => {
+    if (x.id === current) return true;
+    if (x.status && x.status !== 'active') return false;
+    const usedBy = x.used_by || [];
+    return !usedBy.length || usedBy.includes(projectId);
+  });
   const opts = pool.map((x) => {
     const isExpert = taken.has(x.id);
     const same = x.id === current;
-    return `<option value="${esc(x.id)}" ${same ? 'selected' : ''}>${esc(x.name)}（${esc(x.id)}）${same ? ' · 现任' : ''}${isExpert ? ' · 本部门专家，将自动卸下专家席' : ''}</option>`;
+    const unclaimed = !(x.used_by || []).length;
+    return `<option value="${esc(x.id)}" ${same ? 'selected' : ''}>${esc(x.name)}（${esc(x.id)}）${same ? ' · 现任' : ''}${unclaimed && !same ? ' · 未归属' : ''}${isExpert ? ' · 本部门专家，将自动卸下专家席' : ''}</option>`;
   }).join('');
   showModal(`${current ? '更换部长' : '设置部长'} · ${DEPT_NAME[dept] || dept}`, `
-    <p class="hint">部长管人、不接具体任务。${fixed ? '本部门部长为固定人选，不另选他人。' : '同一人不能既当部长又在本部门当专家。'}</p>
+    <p class="hint">部长管人、不接具体任务。名单只列本项目在编与尚未归属的专家，别的项目的人不在其中；同一人不能既当部长又在本部门当专家。</p>
     <label class="field-top">选择部长
-      <select id="sm-expert">${opts || '<option value="">无可更换人选</option>'}</select>
+      <select id="sm-expert">${opts || '<option value="">无可选人选</option>'}</select>
     </label>
     <div class="modal-actions"><button id="sm-save" class="btn primary" ${pool.length ? '' : 'disabled'}>确认</button><button data-close class="btn">取消</button></div>
     <div id="sm-result"></div>`);
@@ -1406,13 +1425,19 @@ async function openSetMinister(dept) {
 
 async function openAddExpert(dept) {
   const all = await cachedApi('/api/experts');
-  // 部长是管人的，不进做事的专家池；本项目所有部门已上岗的部长与专家也一并排除。
-  const onDuty = new Set(MINISTER_IDS);
+  // 本项目已上岗的人不进候选池（含各部门部长）；别的项目专属的人也不列，
+  // 借来的人不在本项目发牌名单里，坐下也调不动。
+  const onDuty = new Set();
   (staffDeptData || []).forEach((sd) => {
     if (sd.minister) onDuty.add(sd.minister.id);
     (sd.experts || []).forEach((e) => onDuty.add(e.id));
   });
-  const pool = (all || []).filter((x) => !onDuty.has(x.id));
+  const pool = (all || []).filter((x) => {
+    if (onDuty.has(x.id)) return false;
+    if (x.status && x.status !== 'active') return false;
+    const usedBy = x.used_by || [];
+    return !usedBy.length || usedBy.includes(projectId);
+  });
   showModal(`添加专家 · ${DEPT_NAME[dept] || dept}`, `
     <p class="hint">只列尚未上岗的做事专家：部长与本项目已在岗的人都不在选项里。</p>
     <label class="field-top">选择专家
@@ -1516,12 +1541,12 @@ async function renderStaff() {
     const shown = flat.filter(match);
     $('sf-count').textContent = `显示 ${shown.length} / 共 ${flat.length}`;
 
-    const map = deptList.map((d) => {
+    const map = deptList.map((d, key_i) => {
       const key = d.dept;
       const mins = d.minister ? 1 : 0;
       const exps = d.experts.filter((e) => !e.retired);
       const on = mins + exps.length;
-      const tone = DEPT_TONE[key] || ['--accent-bg', '--accent'];
+      const tone = deptTone(key, key_i);
       return `<div class="sm-card ${on ? '' : 'dim'}" style="--dept-bg:var(${tone[0]});--dept-fg:var(${tone[1]})">
         <span class="sm-ico">${esc((DEPT_NAME[key] || key).slice(0, 1))}</span>
         <span class="sm-body"><b>${esc(DEPT_NAME[key] || key)}</b><small>${on ? esc(DEPT_ROLE[key] || '') : '待配置'}</small></span>
@@ -1547,7 +1572,7 @@ async function renderStaff() {
       // 部门职能标签：由本部门专家真实能力聚合，不编造
       const funcs = [...new Set(d.experts.flatMap((e) => e.expertise || []))].slice(0, 5);
       const idx = String(di + 1).padStart(2, '0');
-      const tone = DEPT_TONE[d.dept];
+      const tone = deptTone(d.dept, di);
       const toneStyle = tone ? `style="--dept-bg:var(${tone[0]});--dept-fg:var(${tone[1]})"` : '';
       const addBar = d.minister
         ? `<div class="dept-add"><button class="btn tiny" data-set-minister="${esc(d.dept)}">更换部长</button><button class="btn tiny" data-add-expert="${esc(d.dept)}">+ 添加专家</button><span class="dept-add-hint">由 ${esc(d.minister.name)} 管理</span></div>`
@@ -2017,17 +2042,23 @@ async function openAssetForm(kind) {
 function openNewProjectForm() {
   const cats = catalogCache;
   const channelChecks = cats.channels.map((c) => `<label class="check"><input type="checkbox" value="${esc(c)}" ${c === 'web' ? 'checked' : ''}> ${esc(c)}</label>`).join('');
-  // 部长是各部的固定人选：建项目时直接接入，下拉里也只有他一位，不用手挑。
-  const deptRows = cats.departments.map((d) => {
-    const mid = DEPT_MINISTER[d];
-    const person = (cats.experts || []).find((e) => e.id === mid);
-    const ministerCell = mid && person
-      ? `<span class="dept-fixed-minister">${esc(person.name)}（${esc(mid)}）</span><input type="hidden" data-minister="${d}" value="${esc(mid)}">`
-      : `<select data-minister="${d}"><option value="">— 未指定 —</option>${(cats.experts || []).map((e) => `<option value="${esc(e.id)}">${esc(e.name)}（${esc(e.id)}）</option>`).join('')}</select>`;
+  const deptIds = (cats.departments || [])
+    .map((d) => (typeof d === 'string' ? d : d && d.id)).filter(Boolean);
+  // 新项目还没有自己的人，所以部长只能从「未归属」的专家里挑，或者留空建完再安排。
+  // 归属写着别的项目的人不列出来：他不在本项目的发牌名单里，接入也调不动。
+  const free = (cats.experts || []).filter(
+    (e) => !(e.used_by || []).length && (!e.status || e.status === 'active'),
+  );
+  const freeOpts = free.length
+    ? free.map((e) => `<option value="${esc(e.id)}">${esc(e.name)}（${esc(e.id)}）</option>`).join('')
+    : '<option value="">没有未归属的专家，建完项目再新建一位</option>';
+  const deptRows = deptIds.map((d) => {
+    const def = (cats.department_defs || []).find((x) => x.id === d) || {};
+    const label = def.name || DEPT_NAME[d] || d;
     return `<div class="dept-form">
-      <div class="dept-form-title">${esc(DEPT_NAME[d] || d)} <span class="muted">${esc(d)}</span></div>
-      <label>部长（管人）${ministerCell}</label>
-      <label>专家（做事，逗号分隔 id）<input data-experts="${d}" placeholder="例如 redteam,senior-dev"></label>
+      <div class="dept-form-title">${esc(label)} <span class="muted">${esc(d)}</span></div>
+      <label>部长（管人）<select data-minister="${esc(d)}"><option value="">— 暂不设部长 —</option>${freeOpts}</select></label>
+      <label>专家（做事，逗号分隔 id，须尚未归属别的项目）<input data-experts="${d}" placeholder="例如 data-auditor"></label>
     </div>`;
   }).join('');
   showModal('接入新项目', `
@@ -2040,7 +2071,7 @@ function openNewProjectForm() {
     const project = $('np-id').value.trim();
     const name = $('np-name').value.trim();
     if (!project || !name) { $('np-result').innerHTML = '<p class="danger-text">项目 ID 与名称必填</p>'; return; }
-    const departments = cats.departments.map((d) => ({
+    const departments = deptIds.map((d) => ({
       id: d,
       minister: document.querySelector(`[data-minister="${d}"]`).value,
       experts: document.querySelector(`[data-experts="${d}"]`).value.split(',').map((s) => s.trim()).filter(Boolean),
@@ -2474,6 +2505,7 @@ function initTheme() {
 async function init() {
   initTheme();
   catalogCache = await cachedApi('/api/catalog');
+  applyDeptDefs(catalogCache.department_defs);
   projectsCache = await cachedApi('/api/projects');
   if (!projectsCache.length) { $('main').innerHTML = '<p class="empty-line">还没有项目卡。点左侧「接入项目」新增。</p>'; return; }
   const preferred = loadSettings().project;

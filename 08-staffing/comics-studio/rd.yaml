@@ -1,5 +1,7 @@
 project: comics-studio
 dept: rd
+# 本部门只有脚本监制一人，部长由他兼任。视觉总监挂在总经办，别往这儿挪：
+# 挪过来就成了两个人抢一个部长位，而总经办会变成空部门。
 minister: script-director
 status: active
-experts: [effect-analyst]
+experts: []

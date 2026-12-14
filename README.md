@@ -50,14 +50,22 @@ python -m uvicorn gateway:app --app-dir web --port 8000
 
 | 目录 | 内容 |
 |---|---|
-| `10-projects/` | 项目卡 `service.yaml` 与需求声明 |
+| `10-projects/` | 项目卡 `service.yaml`：id、名称、部门清单、通道、状态 |
 | `06-experts/` | 专家卡与人格文件 |
-| `07-assets/` | 技能、记忆、SOP、tool 及注册表 |
-| `08-staffing/` | 在岗卡：部门与专家的绑定 |
+| `07-assets/` | 技能、记忆、SOP、tool 及注册表；`registry/departments.yaml` 是部门清单的唯一真源 |
+| `08-staffing/` | 在岗卡：部门里谁是部长、谁是专家。**编制只认这一处** |
 | `07-assets/services/` | 专家服务、任务系统、治理模块 |
-| `07-assets/tools/` | asset-add、project-bootstrap 等工具 |
+| `07-assets/tools/` | asset-add、project-bootstrap 等工具；`onboard.py` 是仓库自检 |
 | `ops/` | 容器外的运维进程：`updater` 拉镜像并重建，是唯一挂 `docker.sock` 的容器 |
 | `13-checks/` | 开工前、进行中、交付时、关闭后四道检查 |
+
+### 定义层的三条硬规矩
+
+1. **部门清单只有一份**：`07-assets/registry/departments.yaml`。前端部门名、接入新项目表单、编制写通道都读它，不许再各写一版常量。
+2. **编制只有一份**：`08-staffing/<project>/<dept>.yaml`。项目卡只声明有哪些部门，不写部长与专家——同一份事实写两处，早晚各说各话。
+3. **人不许借**：专家卡上的 `used_by` 写着别的项目，就不能坐进本项目（写通道直接 400 `EXPERT_BORROWED`，新建项目也接不进来）。他不在本项目发牌名单里，调一次就是 403，结论还会落到别人头上。
+
+`python 07-assets/tools/onboard.py` 检查这三条与岗位派单是否对得上，CI 每次推送都跑；`org_top_heavy`（部长不比专家少）、`department_minister_only`（部门只有部长）这两条是组织信号提醒，不拦但会打印出来。
 
 ## 当前状态
 

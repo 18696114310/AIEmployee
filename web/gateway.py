@@ -49,6 +49,7 @@ for extra in (BOOTSTRAP_DIR, ASSET_ADD_DIR, GOVERNANCE_DIR):
 bootstrap = _load("web_bootstrap", BOOTSTRAP_DIR / "bootstrap.py")
 asset_add = _load("web_asset_add", ASSET_ADD_DIR / "asset_add.py")
 write_channel = _load("web_write_channel", GOVERNANCE_DIR / "write_channel.py")
+department_defs = _load("web_departments", GOVERNANCE_DIR / "departments.py")
 expert_edit = _load("web_expert_edit", WEB_DIR / "expert_edit.py")
 model_admin = _load("web_model_admin", WEB_DIR / "model_admin.py")
 staffing_edit = _load("web_staffing_edit", WEB_DIR / "staffing_edit.py")
@@ -278,6 +279,8 @@ def _expert_card(expert_id: str, full: bool = True) -> dict[str, Any]:
         # 停用不等于离岗：座位、资产归属、历史都留着，只是在岗页默认不显示。
         "retired": str(front.get("status") or "active") == "retired",
         "model": str(front.get("model") or ""),
+        # 归属项目：部长/专家人选按它筛，别项目的人不列进候选。
+        "used_by": [str(x).strip() for x in (front.get("used_by") or []) if str(x).strip()],
     }
     if full:
         persona = _persona(expert_id)
@@ -632,7 +635,10 @@ def catalog() -> dict[str, Any]:
     return {
         "experts": experts,
         "channels": [i.get("id") for i in interfaces.get("interfaces", []) if i.get("id")],
+        # departments 只给 id，保持旧调用方可用；department_defs 给 id/name/role，
+        # 前端按它渲染部门名，不再各自维护一份中文名常量。
         "departments": bootstrap.DEPARTMENTS,
+        "department_defs": department_defs.load(),
     }
 
 

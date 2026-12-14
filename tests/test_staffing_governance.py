@@ -197,3 +197,47 @@ def test_real_repo_staffing_is_consistent(data_dir):
     """现状守卫：本仓自身必须通过编制核对。"""
     result = onboard.check()
     assert result["status"] == "PASS", result["staffing_issues"]
+
+
+def test_flags_department_without_any_worker(tmp_path, monkeypatch, data_dir):
+    """部门里只有部长：唯一的那个人被提成部长，没人做事。只提醒，不红灯。"""
+    root = _repo(
+        tmp_path,
+        monkeypatch,
+        depts="[rd, gm]",
+        experts=BASE_EXPERTS,
+        card=CARD.format(dept="rd", minister="alice", experts="[]"),
+    )
+    (root / "08-staffing" / "demo" / "gm.yaml").write_text(
+        "project: demo\ndept: gm\nminister: bob\nstatus: active\nexperts: []\n", encoding="utf-8"
+    )
+    result = onboard.check()
+    kinds = {w["kind"] for w in result["warnings"]}
+    assert "department_minister_only" in kinds
+    assert result["status"] == "PASS"
+
+
+def test_flags_top_heavy_org(tmp_path, monkeypatch, data_dir):
+    """两个部长一个专家：管人的比做事的多，是"每部都得有人当部长"填出来的。"""
+    root = _repo(
+        tmp_path,
+        monkeypatch,
+        experts=BASE_EXPERTS,
+        card=CARD.format(dept="rd", minister="alice", experts="[bob]"),
+    )
+    (root / "08-staffing" / "demo" / "gm.yaml").write_text(
+        "project: demo\ndept: gm\nminister: bob\nstatus: active\nexperts: []\n", encoding="utf-8"
+    )
+    result = onboard.check()
+    assert any(w["kind"] == "org_top_heavy" for w in result["warnings"])
+
+
+def test_flags_duplicated_declaration_file(tmp_path, monkeypatch, data_dir):
+    """spec.yaml 是第二份编制声明，删掉它；有人加回来要能被看见。"""
+    root = _repo(tmp_path, monkeypatch, experts=BASE_EXPERTS)
+    (root / "10-projects" / "demo" / "spec.yaml").write_text(
+        "project: demo\ndepartments:\n  - id: rd\n    minister: alice\n", encoding="utf-8"
+    )
+    result = onboard.check()
+    assert any(w["kind"] == "declaration_duplicated" for w in result["warnings"])
+

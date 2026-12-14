@@ -1,7 +1,7 @@
 id: comics-fact-review
 name: 事实与连续性复核
 project: comics-studio
-dept: market
+dept: product
 stage: script.fact_review
 expert: content-reviewer
 

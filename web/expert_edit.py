@@ -392,7 +392,11 @@ def create(payload: dict[str, Any], requester: str = "web") -> dict[str, Any]:
 
 
 def experts_index() -> list[dict[str, Any]]:
-    """给前端下拉用：id / 姓名 / 状态。"""
+    """给前端下拉用：id / 姓名 / 状态 / 归属项目。
+
+    `used_by` 必须给出来。部长与专家的人选要按「这个项目自己的人」筛，
+    前端拿不到归属就只能硬编码一份名单——跨项目借人正是这么来的。
+    """
     out: list[dict[str, Any]] = []
     for card in sorted(EXPERTS_DIR.glob("*/expert.md")):
         front, _ = _parse(card.read_text(encoding="utf-8"))
@@ -401,6 +405,9 @@ def experts_index() -> list[dict[str, Any]]:
                 "id": card.parent.name,
                 "name": str(front.get("name") or card.parent.name),
                 "status": str(front.get("status") or "active"),
+                "used_by": [
+                    str(x).strip() for x in (front.get("used_by") or []) if str(x).strip()
+                ],
             }
         )
     return out

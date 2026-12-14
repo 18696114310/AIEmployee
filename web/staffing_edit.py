@@ -20,12 +20,13 @@ if str(GOVERNANCE_DIR) not in sys.path:
     sys.path.insert(0, str(GOVERNANCE_DIR))
 
 from write_channel import write_guarded  # noqa: E402
+import departments as department_defs  # noqa: E402
 
 STAFFING_ROOT = REPO_ROOT / "08-staffing"
 EXPERTS_DIR = REPO_ROOT / "06-experts"
 DEPT_FILES = {"gm": "gm.yaml", "rd": "rd.yaml"}
-# 前端部门版图固定的五个部门，空部门首次配人时要能据此建一张空卡。
-DEPARTMENTS = ("gm", "general", "market", "product", "rd")
+# 部门清单来自 registry/departments.yaml，空部门首次配人时据此建一张空卡。
+DEPARTMENTS = tuple(department_defs.ids())
 
 
 class EditError(Exception):
@@ -127,6 +128,34 @@ def _check_registered(expert_id: str) -> None:
         raise EditError("EXPERT_NOT_REGISTERED", f"{expert_id} 未登记注册表")
 
 
+def owner_of(expert_id: str) -> list[str]:
+    """专家卡上声明的归属项目（used_by）。空表示还没归属任何人。"""
+    path = EXPERTS_DIR / expert_id / "expert.md"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    if not text.startswith("---"):
+        return []
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        return []
+    front = yaml.safe_load(parts[1]) or {}
+    return [str(x).strip() for x in (front.get("used_by") or []) if str(x).strip()]
+
+
+def _check_owner(project_id: str, expert_id: str) -> None:
+    """人必须是这个项目自己的。
+
+    卡上 used_by 写着别的项目，就是借人：他不在本项目的发牌名单里，调一次 403，
+    结论还会落到别人头上。自检能事后报出来，但排班这一层要当场拒绝——
+    否则页面上安排得下去，活却干不了。
+    """
+    used_by = owner_of(expert_id)
+    if used_by and project_id not in used_by:
+        raise EditError(
+            "EXPERT_BORROWED",
+            f"{expert_id} 归属 {'/'.join(used_by)}，不属于 {project_id}",
+        )
+
+
 def set_minister(
     project_id: str, dept: str, expert_id: str, requester: str = "web"
 ) -> dict[str, Any]:
@@ -137,6 +166,7 @@ def set_minister(
     """
     expert_id = _check_expert(expert_id)
     _check_registered(expert_id)
+    _check_owner(project_id, expert_id)
     card = _path(project_id, dept, create=True, requester=requester)
     spec = _read(card)
     old = str(spec.get("minister") or "")
@@ -163,6 +193,7 @@ def set_minister(
 def add_expert(project_id: str, dept: str, expert_id: str, requester: str = "web") -> dict[str, Any]:
     """把一位已存在的专家加到部门座位上。重复添加直接返回现状，不重复写盘。"""
     expert_id = _check_expert(expert_id)
+    _check_owner(project_id, expert_id)
     card = _path(project_id, dept, create=True, requester=requester)
     spec = _read(card)
     experts = [str(x) for x in (spec.get("experts") or [])]

@@ -149,14 +149,8 @@ def _staffing_issues() -> tuple[list[dict[str, str]], list[dict[str, str]], list
     for folder in sorted(p for p in projects_dir.iterdir() if p.is_dir() and not p.name.startswith(".")):
         project = folder.name
         service = _load_yaml(folder / "service.yaml")
-        spec = _load_yaml(folder / "spec.yaml")
         cards = _cards(project)
         declared = {str(d).strip() for d in (service.get("departments") or []) if str(d).strip()}
-        spec_depts = {
-            str(d.get("id")).strip()
-            for d in (spec.get("departments") or [])
-            if isinstance(d, dict) and d.get("id")
-        }
 
         # 1 在岗卡挂在没声明的部门上：声明层写 []，运行层有 5 个部门，读声明的人就被骗了。
         for dept in sorted({str(c.get("dept") or "").strip() for c in cards} - declared):
@@ -164,9 +158,16 @@ def _staffing_issues() -> tuple[list[dict[str, str]], list[dict[str, str]], list
                 continue
             add(errors, "department_undeclared", project, f"{dept} 有在岗卡，但 service.yaml 没声明这个部门", dept)
 
-        # 2 spec 声明了没在 service.yaml 里的部门：同一份项目被写成两个样子。
-        for dept in sorted(spec_depts - declared):
-            add(errors, "department_spec_drift", project, f"spec.yaml 声明了 {dept}，service.yaml 里没有", dept)
+        # 2 以前的 spec.yaml 也写部门与部长，与在岗卡各说各话；那份已删除，
+        #   部长与专家只在 08-staffing/<project>/<dept>.yaml 一处定义。留下的是提醒：
+        #   谁再把 spec.yaml 加回来，就说明又出现了第二份编制。
+        if (folder / "spec.yaml").exists():
+            add(
+                warns,
+                "declaration_duplicated",
+                project,
+                "spec.yaml 与 08-staffing 重复声明编制，删掉它——编制只认在岗卡",
+            )
 
         # 3 声明了部门却没有在岗卡：空部门合法（还没招人），只提醒。
         for dept in sorted(declared - {str(c.get("dept") or "").strip() for c in cards}):
@@ -226,6 +227,25 @@ def _staffing_issues() -> tuple[list[dict[str, str]], list[dict[str, str]], list
                     f"岗位 {position.get('id')} 派给 {expert}，但 {expert} 不在 {project} 的编制里",
                     str(position.get("id") or ""),
                 )
+
+        # 组织信号：只提醒，不拦。这两条不是数据写错，是"每个部门都得有人当部长"
+        # 这类填表习惯留下的痕迹——唯一的员工被提成部长，于是没人做事、全员皆官。
+        ministers = [n for c in cards for n, role in _members(c) if role == "minister"]
+        workers = [n for c in cards for n, role in _members(c) if role == "expert"]
+        if workers and len(ministers) >= len(workers):
+            add(
+                warns,
+                "org_top_heavy",
+                project,
+                f"{len(ministers)} 个部长、{len(workers)} 个专家：管人的不比做事的人少，看一眼是不是硬凑的",
+            )
+        for card in cards:
+            dept = str(card.get("dept") or "")
+            if not str(card.get("minister") or "").strip():
+                continue
+            if [n for n, role in _members(card) if role == "expert"]:
+                continue
+            add(warns, "department_minister_only", project, f"{dept} 只有部长，没有做事的专家", dept)
 
     # 6 分配做完了却不开校验开关：人坐在位上，调用仍可绕开岗位卡，分配等于白做。
     for entry in _provision().get("requesters", []) or []:

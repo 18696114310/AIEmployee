@@ -180,29 +180,72 @@ def test_catalog_lists_experts_channels_departments(client):
     assert set(data["departments"]) == {"gm", "general", "market", "product", "rd"}
 
 
-def test_project_draft_does_not_write(client, tmp_path):
+def _expert_repo(tmp_path, monkeypatch, owners):
+    """最小仓库：只放 bootstrap 校验要读的专家卡、注册表与通道清单。
+
+    owners: {专家 id: 归属项目列表}。空列表表示还没归属任何项目。
+    用它才能测「新项目能接谁」——真仓里所有人都已经有主了。
+    """
+    root = tmp_path / "repo"
+    lines = ["version: 1", "assets:"]
+    for expert_id, used_by in owners.items():
+        folder = root / "06-experts" / expert_id
+        folder.mkdir(parents=True)
+        (folder / "expert.md").write_text(
+            "---\nid: {i}\nkind: expert\nname: {i}\nversion: 1.0.0\nused_by: [{u}]\n---\n# {i}\n".format(
+                i=expert_id, u=", ".join(used_by)
+            ),
+            encoding="utf-8",
+        )
+        lines.append(f"  - id: {expert_id}\n    kind: expert\n    path: 06-experts/{expert_id}")
+    registry = root / "07-assets" / "registry" / "registry.yaml"
+    registry.parent.mkdir(parents=True)
+    registry.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (root / "interfaces.yaml").write_text("interfaces:\n  - id: web\n", encoding="utf-8")
+    monkeypatch.setattr(gateway.bootstrap, "REPO_ROOT", root)
+    monkeypatch.setattr(gateway.bootstrap, "ASSETS_DIR", root / "07-assets")
+    return root
+
+
+def test_project_draft_does_not_write(client, tmp_path, monkeypatch):
+    root = _expert_repo(tmp_path, monkeypatch, {"alice": []})
     spec = {
         "project": "new-project",
         "name": "新项目",
-        "departments": [{"id": "gm", "minister": "reviewer", "experts": ["redteam"]}],
+        "departments": [{"id": "gm", "minister": "alice", "experts": []}],
         "channels": ["web"],
     }
     result = client.post("/api/projects/draft", json=spec).json()
     assert result["status"] == "DRAFT"
     assert any(Path(d["target"]).parent.name == "new-project" and Path(d["target"]).name == "service.yaml" for d in result["plan"]["drafts"])
-    assert not (ROOT / "10-projects" / "new-project").exists()
+    assert not (root / "10-projects" / "new-project").exists()
 
 
-def test_project_draft_rejects_seat_conflict(client):
+def test_project_draft_rejects_seat_conflict(client, tmp_path, monkeypatch):
+    _expert_repo(tmp_path, monkeypatch, {"alice": []})
     spec = {
         "project": "bad-project",
         "name": "冲突项目",
-        "departments": [{"id": "gm", "minister": "redteam", "experts": ["redteam"]}],
+        "departments": [{"id": "gm", "minister": "alice", "experts": ["alice"]}],
         "channels": ["web"],
     }
     result = client.post("/api/projects/draft", json=spec).json()
     assert result["status"] == "FAIL"
     assert result["code"] == "SEAT_CONFLICT"
+
+
+def test_project_draft_rejects_borrowed_expert(client, tmp_path, monkeypatch):
+    """新项目接走别的项目专属的人：他不在本项目发牌名单里，接进来也调不动。"""
+    _expert_repo(tmp_path, monkeypatch, {"outsider": ["investment-system"]})
+    spec = {
+        "project": "new-project",
+        "name": "新项目",
+        "departments": [{"id": "gm", "minister": "outsider", "experts": []}],
+        "channels": ["web"],
+    }
+    result = client.post("/api/projects/draft", json=spec).json()
+    assert result["status"] == "FAIL"
+    assert result["code"] == "EXPERT_BORROWED"
 
 
 def test_project_apply_requires_authorization(client, tmp_path, monkeypatch):
@@ -437,3 +480,39 @@ def test_update_endpoint_needs_confirmation(client):
     resp = client.post("/api/system/update", json={"confirm": "update"})
     assert resp.status_code == 400
     assert resp.json()["detail"]["code"] == "CONFIRM_REQUIRED"
+
+
+def test_set_minister_rejects_expert_from_another_project(client, tmp_path, monkeypatch):
+    """别项目专属的人坐进本项目部长位：不在本项目发牌名单里，调用一律 403。"""
+    (tmp_path / "08-staffing" / "temp-proj").mkdir(parents=True)
+    monkeypatch.setattr(gateway.staffing_edit, "STAFFING_ROOT", tmp_path / "08-staffing")
+    resp = client.post(
+        "/api/projects/temp-proj/depts/rd/minister", json={"expert_id": "reviewer"}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["code"] == "EXPERT_BORROWED"
+
+
+def test_expert_index_carries_ownership(client):
+    """前端要按归属筛人选，接口不给 used_by 就只能硬编码名单。"""
+    rows = client.get("/api/experts").json()
+    reviewer = next(r for r in rows if r["id"] == "reviewer")
+    assert reviewer["used_by"] == ["investment-system"]
+
+
+def test_set_minister_rejects_expert_from_another_project(client, tmp_path, monkeypatch):
+    """别项目专属的人坐进本项目部长位：不在本项目发牌名单里，调用一律 403。"""
+    (tmp_path / "08-staffing" / "temp-proj").mkdir(parents=True)
+    monkeypatch.setattr(gateway.staffing_edit, "STAFFING_ROOT", tmp_path / "08-staffing")
+    resp = client.post(
+        "/api/projects/temp-proj/depts/rd/minister", json={"expert_id": "reviewer"}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["code"] == "EXPERT_BORROWED"
+
+
+def test_expert_index_carries_ownership(client):
+    """前端要按归属筛人选，接口不给 used_by 就只能硬编码名单。"""
+    rows = client.get("/api/experts").json()
+    reviewer = next(r for r in rows if r["id"] == "reviewer")
+    assert reviewer["used_by"] == ["investment-system"]

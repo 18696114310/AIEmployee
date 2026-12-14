@@ -1,0 +1,34 @@
+name: tests
+
+# 换台机器 clone 下来就能发现定义层坏了：单测 + 仓库自检都跑。
+# 之前只有 docker.yml，代码与定义写错了照样出镜像，错误一路带到线上。
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖
+        run: pip install -r requirements.txt
+
+      - name: 单元测试
+        run: python -m pytest -q
+
+      - name: 定义层自检
+        # 部门声明、在岗卡、专家归属、岗位派单彼此对得上才算 PASS。
+        # 提醒（warnings）不拦，但一并打印进日志，便于回看组织信号。
+        run: |
+          python 07-assets/tools/onboard.py > onboard.json
+          python -c 'import json;d=json.load(open("onboard.json",encoding="utf-8"));print("status:",d["status"]);[print("["+i["kind"]+"]",i["path"],"-",i["issue"]) for i in (d.get("staffing_issues") or [])+(d.get("warnings") or [])];raise SystemExit(0 if d["status"]=="PASS" else 1)'

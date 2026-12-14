@@ -1,5 +1,6 @@
 project: comics-studio
 dept: product
 minister: topic-strategist
+# 稿件复核查的是事实依据与情节逻辑，属于内容产出这一侧，不是市场。
 status: active
-experts: []
+experts: [content-reviewer]

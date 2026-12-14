@@ -21,8 +21,10 @@ for extra in (GOVERNANCE_DIR, PROJECT_SERVICE_DIR):
         sys.path.insert(0, str(extra))
 from write_channel import write_guarded  # noqa: E402
 from service import registerProject  # noqa: E402
+import departments as department_defs  # noqa: E402
 
-DEPARTMENTS = ["gm", "general", "market", "product", "rd"]
+# 部门清单不再在这里写死：`07-assets/registry/departments.yaml` 是唯一真源。
+DEPARTMENTS = department_defs.ids()
 
 
 def _registry() -> dict[str, Any]:
@@ -46,6 +48,18 @@ def bootstrap_spec(
 
     registry_ids = {a.get("id") for a in _registry().get("assets", [])}
     interface_ids = {i.get("id") for i in _interfaces().get("interfaces", [])}
+
+    def owner(expert: str) -> list[str]:
+        """专家卡上的 used_by。空表示还没归属，谁都可以接。"""
+        text = (REPO_ROOT / "06-experts" / expert / "expert.md").read_text(encoding="utf-8")
+        if not text.startswith("---"):
+            return []
+        parts = text.split("---", 2)
+        if len(parts) < 3:
+            return []
+        front = yaml.safe_load(parts[1]) or {}
+        return [str(x).strip() for x in (front.get("used_by") or []) if str(x).strip()]
+
     for dept in spec.get("departments", []):
         minister = dept.get("minister", "")
         experts = dept.get("experts") or []
@@ -55,6 +69,14 @@ def bootstrap_spec(
             card = REPO_ROOT / "06-experts" / expert / "expert.md"
             if expert not in registry_ids or not card.exists():
                 return {"status": "FAIL", "code": "EXPERT_CARD_MISSING", "message": expert}
+            # 归属写着别的项目就是借人：他不在本项目的发牌名单里，接进来也调不动。
+            used_by = owner(expert)
+            if used_by and project not in used_by:
+                return {
+                    "status": "FAIL",
+                    "code": "EXPERT_BORROWED",
+                    "message": f"{expert} 归属 {'/'.join(used_by)}，不属于 {project}",
+                }
         if minister in experts or len(experts) != len(set(experts)):
             return {"status": "FAIL", "code": "SEAT_CONFLICT", "message": dept.get("id", "")}
     for channel in spec.get("channels", []):

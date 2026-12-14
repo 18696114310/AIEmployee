@@ -1,0 +1,24 @@
+# 部门是公司级常量，只有这一份定义。
+#
+# 前端部门版图、接入新项目表单、编制写通道都读这里，谁也不许再各写一版常量。
+# 之前 app.js / bootstrap.py / staffing_edit.py 各存一份，改一处漏两处，
+# 页面上就出现英文 id、错名字、以及只在某个文件里存在的"第六个部门"。
+#
+# id 固定不改（03-naming/schemas.md）：在岗卡文件名、编制卡 dept 字段都用它。
+version: 1
+departments:
+  - id: gm
+    name: 总经办
+    role: 统筹 · 决策支持
+  - id: general
+    name: 综合部
+    role: 行政 · 综合保障
+  - id: market
+    name: 市场部
+    role: 市场 · 客户拓展
+  - id: product
+    name: 产品部
+    role: 产品 · 需求定义
+  - id: rd
+    name: 研发部
+    role: 研发 · 技术交付
