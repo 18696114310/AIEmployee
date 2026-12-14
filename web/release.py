@@ -48,6 +48,11 @@ def _now_utc() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _short_time(raw: str) -> str:
+    """镜像标签里是 2026-12-14T12:34:19Z，界面上只留到分钟。"""
+    return (raw or "").replace("T", " ").replace("Z", "")[:16]
+
+
 # ---------- 运行形态 ----------
 
 
@@ -333,38 +338,54 @@ def _image_snapshot(force: bool) -> dict[str, Any]:
     ref = _env("APP_IMAGE")
     commit = _env("APP_COMMIT")
     version = _env("APP_VERSION", VERSION_FALLBACK)
+    build_time = _env("APP_BUILD_TIME")
     remote = remote_image(ref, force=force) if ref else {
         "state": "unknown", "error": "没有配置 APP_IMAGE，无法检查新镜像",
         "revision": "", "version": "", "created": "", "digest": "",
     }
     remote_commit = remote.get("revision", "")
+    remote_created = remote.get("created", "")
     local_digest = _env("APP_IMAGE_DIGEST")
+
     if remote_commit and commit:
-        has_update = remote_commit != commit and not remote_commit.startswith(commit)
+        commit_moved = remote_commit != commit and not remote_commit.startswith(commit)
     elif remote.get("manifest_digest") and local_digest:
-        has_update = remote["manifest_digest"] != local_digest
+        commit_moved = remote["manifest_digest"] != local_digest
     else:
-        has_update = False
+        commit_moved = False
+    # 同一提交重新构建：commit 标签一样，但构建时间不同，仓库里的镜像其实换了。
+    # 只比 commit 会漏掉「tag 和 main 指向同一提交、却各自构建一次」这种常见情况。
+    rebuilt = bool(remote_created and build_time and remote_created != build_time)
+    has_update = commit_moved or rebuilt
+
     target = update_mode()
     alive = updater_alive()
-    if has_update:
-        state_text = f"仓库里有新镜像 {remote_commit[:8] or remote.get('digest', '')[:12] or '（无版本标签）'}。"
-        if target == "sidecar":
-            state_text += "可以在控制台直接更新。"
+    if commit_moved:
+        state_text = f"仓库里有新提交 {remote_commit[:7]}。"
+    elif rebuilt:
+        state_text = f"仓库里同一提交重新构建过镜像（{_short_time(remote_created)}）。"
     elif remote.get("state") == "error":
         state_text = "暂时连不上镜像仓库，无法判断是否有新版本。"
     else:
         state_text = "当前镜像已是最新。"
+    if has_update and target == "sidecar":
+        state_text += "可以在控制台直接更新。"
     return {
         "mode": "image",
         "version": version,
         "commit": (commit[:7] if commit else "unknown"),
         "full_commit": commit,
         "subject": remote.get("version", "") or "镜像构建",
-        "date": (_env("APP_BUILD_TIME") or remote.get("created", "")).replace("T", " ")[:16],
+        # 当前容器这份镜像的构建时间：来自镜像里的构建变量，检查更新当然改不动它
+        "date": _short_time(build_time),
+        # 仓库里 latest 那份镜像的版本 / 构建时间：点「检查更新」才刷新
+        "remote_version": remote.get("version", ""),
+        "remote_date": _short_time(remote_created),
+        "update_reason": "commit" if commit_moved else ("rebuilt" if rebuilt else (
+            "none" if remote.get("state") == "ok" else "unknown")),
         "branch": _env("APP_CHANNEL", "latest"),
         "remote": ref or "未配置 APP_IMAGE",
-        "remote_commit": remote_commit[:8],
+        "remote_commit": remote_commit[:7],
         "has_update": has_update,
         "updatable": False,
         "self_update": target in ("sidecar", "hook"),

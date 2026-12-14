@@ -219,3 +219,50 @@ def test_update_status_flags_dead_updater(monkeypatch, tmp_path):
     status = release.update_status()
     assert status["phase"] == "failed"
     assert status["alive"] is False
+
+
+def test_image_mode_surfaces_remote_version_and_time(monkeypatch, tmp_path):
+    """点「检查更新」要能看见仓库里那份的版本与构建时间，不只一个 commit。"""
+    monkeypatch.setattr(release, "remote_image", lambda ref, force=False: {
+        "state": "ok", "error": "", "revision": COMMIT, "version": "v2.5.0",
+        "created": "2026-12-14T12:34:19Z", "digest": "sha256:" + "9" * 64,
+    })
+    data = _snapshot(
+        monkeypatch, tmp_path, APP_MODE="image", APP_IMAGE=IMAGE,
+        APP_COMMIT=COMMIT, APP_VERSION="v2.4.0", APP_BUILD_TIME="2026-12-12T03:00:00Z",
+    )
+    # 当前容器这份：检查更新不该改动它，它是镜像里写死的
+    assert data["version"] == "v2.4.0"
+    assert data["date"] == "2026-12-12 03:00"
+    # 仓库那份：点一次检查就刷新一次
+    assert data["remote_version"] == "v2.5.0"
+    assert data["remote_date"] == "2026-12-14 12:34"
+
+
+def test_build_time_never_borrows_remote(monkeypatch, tmp_path):
+    """镜像里没有构建时间就老实空着，不能拿仓库的时间冒充自己的。"""
+    monkeypatch.setattr(release, "remote_image", lambda ref, force=False: {
+        "state": "ok", "error": "", "revision": COMMIT, "version": "v2.5.0",
+        "created": "2026-12-14T12:34:19Z", "digest": "sha256:" + "9" * 64,
+    })
+    data = _snapshot(monkeypatch, tmp_path, APP_MODE="image", APP_IMAGE=IMAGE, APP_COMMIT=COMMIT)
+    assert data["date"] == ""
+    assert data["remote_date"] == "2026-12-14 12:34"
+
+
+def test_same_commit_rebuilt_image_counts_as_update(monkeypatch, tmp_path):
+    """tag 与 main 指向同一提交却各构建一次：commit 一样，镜像其实换了。
+
+    线上真踩过：明明仓库里有 v2.5.0 的新镜像，页面却说「已是最新」。
+    """
+    monkeypatch.setattr(release, "remote_image", lambda ref, force=False: {
+        "state": "ok", "error": "", "revision": COMMIT, "version": "v2.5.0",
+        "created": "2026-12-14T12:34:19Z", "digest": "sha256:" + "9" * 64,
+    })
+    data = _snapshot(
+        monkeypatch, tmp_path, APP_MODE="image", APP_IMAGE=IMAGE,
+        APP_COMMIT=COMMIT, APP_VERSION="main", APP_BUILD_TIME="2026-12-14T12:30:02Z",
+    )
+    assert data["has_update"] is True
+    assert data["update_reason"] == "rebuilt"
+    assert "重新构建" in data["note"]

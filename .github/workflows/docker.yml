@@ -21,11 +21,21 @@ jobs:
       contents: read
       packages: write
     steps:
+      # 要 git describe，得连标签一起拿下来；浅克隆只有当前提交，算不出「距上个版本几个提交」
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
       # 仓库名带大写，镜像引用必须小写
       - name: 归一化镜像名
         run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      # 版本号写进镜像标签，控制台「设置 → 版本」显示的就是它。
+      # 打标签时它就是标签名（v2.5.0），平时是 v2.5.0-3-gabc1234，能看出比上个版本多几个提交。
+      - name: 计算版本号
+        id: ver
+        run: echo "value=$(git describe --tags --always)" >> "$GITHUB_OUTPUT"
 
       # 镜像标签里的构建时间，容器里没有时钟可参考，只能这时候写死
       - name: 记录构建时间
@@ -57,6 +67,7 @@ jobs:
             org.opencontainers.image.description=AI 员工控制台：专家在岗、流程留痕、规则与审计
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.created=${{ steps.stamp.outputs.built }}
+            org.opencontainers.image.version=${{ steps.ver.outputs.value }}
 
       - name: 构建并推送
         uses: docker/build-push-action@v6
@@ -68,7 +79,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           # 容器里的版本号与提交号来自这里，没有 .git 也能说清自己是哪一版
           build-args: |
-            APP_VERSION=${{ steps.meta.outputs.version }}
+            APP_VERSION=${{ steps.ver.outputs.value }}
             APP_COMMIT=${{ github.sha }}
             APP_BUILD_TIME=${{ steps.stamp.outputs.built }}
             APP_IMAGE_REF=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest

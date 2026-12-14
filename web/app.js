@@ -2220,6 +2220,19 @@ function saveSettings(patch) {
   return next;
 }
 
+/* 版本对照：当前容器这份 vs 仓库里 latest 那份。
+ * 只列 commit 是不够的——同一个提交重新构建，commit 一模一样，只有构建时间能看出差别。 */
+function versionDiff(v) {
+  const row = (label, ver, commit, date) => `<div class="set-row"><span>${label}</span><b>${
+    esc(ver || '未知版本')}${commit ? ` · ${esc(commit)}` : ''}${date ? ` · ${esc(date)}` : ''}</b></div>`;
+  const remoteOk = v.remote_state === 'ok';
+  return `${row('当前运行', v.version, v.commit, v.date)}${
+    remoteOk
+      ? row('仓库 latest', v.remote_version, v.remote_commit, v.remote_date)
+      : row('仓库 latest', '无法检查', '', '')
+  }${remoteOk ? '' : `<div class="set-warn">${esc(v.remote_error || '连不上镜像仓库，先确认网络与 APP_REGISTRY_TOKEN')}</div>`}`;
+}
+
 async function renderSettings() {
   // 两种运行形态：容器里比镜像，本机比 git。字段一致，只有按钮与说明不同。
   let v;
@@ -2235,8 +2248,11 @@ async function renderSettings() {
     ? [
         ['程序版本', v.version || '—'],
         ['镜像', v.remote || '未配置 APP_IMAGE'],
-        ['镜像提交', `${v.commit || 'unknown'}${v.has_update && v.remote_commit ? ` → ${v.remote_commit}` : ''}`],
-        ['构建时间', v.date || '—'],
+        ['当前构建', `${v.commit || 'unknown'}${v.date ? ` · ${v.date}` : ''}`],
+        // 这一行是点「检查更新」唯一会变的地方：它说的是仓库里那份，不是容器里这份
+        ['仓库最新', v.remote_state !== 'ok'
+          ? `无法检查${v.remote_error ? `（${v.remote_error}）` : ''}`
+          : `${v.remote_version || '无版本标签'}${v.remote_commit ? ` · ${v.remote_commit}` : ''}${v.remote_date ? ` · ${v.remote_date}` : ''}`],
         ['当前通道', v.branch || '—'],
       ]
     : [
@@ -2254,6 +2270,16 @@ async function renderSettings() {
   const stateTag = v.remote_state !== 'ok'
     ? '<span class="tag stopped">无法检查</span>'
     : v.has_update ? '<span class="tag warn">有更新</span>' : '<span class="tag done">最新</span>';
+
+  // 检查结果本身不会变，得让人看见「刚才确实问过仓库」——否则点了跟没点一样
+  const checkedText = (() => {
+    if (!v.checked_at) return '';
+    const t = new Date(v.checked_at);
+    if (Number.isNaN(t.getTime())) return '';
+    const sameDay = t.toDateString() === new Date().toDateString();
+    const hm = t.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
+    return ` <span class="muted">（${sameDay ? '' : `${t.getMonth() + 1}/${t.getDate()} `}${hm} 查询）</span>`;
+  })();
 
   const dirtyHint = v.dirty
     ? `<div class="set-warn">本地有 <b>${esc(v.dirty)}</b> 处未提交改动，更新会先停在提交这一步，不会覆盖你的修改。${(v.dirty_files || []).length ? `<br><span class="muted">${v.dirty_files.map((f) => esc(f)).join('<br>')}</span>` : ''}</div>`
@@ -2290,7 +2316,7 @@ async function renderSettings() {
   $('tab-body').innerHTML = `
     <div class="card">
       <div class="card-head"><h2>版本</h2>${stateTag}</div>
-      <p class="card-sub">${esc(v.note || '')}</p>
+      <p class="card-sub">${esc(v.note || '')}${checkedText}</p>
       ${verRows}
       ${dirtyHint}
       ${downHint}
@@ -2327,10 +2353,31 @@ async function renderSettings() {
   $('set-check').addEventListener('click', async () => {
     const btn = $('set-check');
     btn.disabled = true; btn.textContent = isImage ? '问仓库中…' : '检查中…';
-    try { await post('/api/system/version/refresh', {}); } catch (e) {}
+    let fresh = null;
+    try { fresh = await post('/api/system/version/refresh', {}); } catch (e) {}
     await renderSettings();
     const msg = $('set-msg');
     if (msg) msg.textContent = isImage ? '已向镜像仓库确认。' : '已重新检查远端。';
+    if (!fresh || !fresh.mode) { flowToast('检查没成功，重试一次或看版本卡片里的说明', true); return; }
+
+    // 检查完把「仓库里是什么」摊开讲：版本、提交、构建时间，别只丢一个提示条
+    const state = fresh.remote_state !== 'ok'
+      ? '<span class="tag stopped">无法检查</span>'
+      : fresh.has_update ? '<span class="tag warn">有更新</span>' : '<span class="tag done">已是最新</span>';
+    const canUpdate = isImage && fresh.has_update && fresh.self_update;
+    showModal(isImage ? '镜像仓库检查结果' : '远端检查结果', `
+      <p class="card-sub" style="margin-top:0">${state} ${esc(fresh.note || '')}</p>
+      ${isImage
+        ? versionDiff(fresh)
+        : `<div class="set-row"><span>当前提交</span><b>${esc(fresh.commit || '—')}${fresh.date ? ` · ${esc(fresh.date)}` : ''}</b></div>
+           <div class="set-row"><span>远端提交</span><b>${esc(fresh.remote_commit || '—')}</b></div>`}
+      <p class="set-foot">检查只读标签，不拉镜像；这里说的是仓库里的 latest，容器要换过去得点更新。</p>
+      <div class="modal-actions">
+        <button data-close class="btn">关闭</button>
+        ${canUpdate ? '<button id="sc-update" class="btn primary">立即更新</button>' : ''}
+      </div>`);
+    const go = $('sc-update');
+    if (go) go.addEventListener('click', () => { hideModal(); confirmUpdate(fresh); });
   });
 
   const copyBtn = $('set-copy');
@@ -2345,25 +2392,29 @@ async function renderSettings() {
     }
   });
 
-  const up = $('set-update');
-  if (up) up.addEventListener('click', () => {
+  // 确认与派单抽成函数：「检查更新」的结果弹窗里也能直接点更新
+  function confirmUpdate(info) {
     const body = isImage
       ? `<p>会由更新进程拉取最新镜像并重建容器，正在跑的流程会断开，页面稍后自动刷新。</p>
-         <p class="muted">当前 <b>${esc(v.commit || '—')}</b>，仓库里是 <b>${esc(v.remote_commit || '—')}</b>。</p>`
-      : `<p>会把远端的 ${esc(v.commit || '当前版本')} 之后的新提交快进合并到本地。更新后需要重启服务。</p>`;
+         ${versionDiff(info)}`
+      : `<p>会把远端的 ${esc(info.commit || '当前版本')} 之后的新提交快进合并到本地。更新后需要重启服务。</p>`;
     showModal('确认更新', `${body}
       <div class="modal-actions"><button data-close class="btn">取消</button><button id="su-ok" class="btn primary">确认${isImage ? '更新' : '拉取'}</button></div>`);
     $('su-ok').addEventListener('click', async () => {
       $('su-ok').disabled = true; $('su-ok').textContent = '执行中…';
       const res = await post('/api/system/update', { confirm: 'UPDATE' });
       hideModal();
-      if (res.detail) { $('set-msg').textContent = `更新失败：${errText(res.detail)}`; return; }
+      const msg = $('set-msg');
+      if (res.detail) { if (msg) msg.textContent = `更新失败：${errText(res.detail)}`; return; }
       // 派单成功（或上一单还在跑）就别等回话了：重建时会话要断，进度靠轮询
       if (res.status === 'dispatched' || res.status === 'busy') { await followUpdate(); return; }
-      $('set-msg').textContent = res.message || (res.restart_required ? '更新完成，容器重建后生效。' : '已提交更新。');
+      if (msg) msg.textContent = res.message || (res.restart_required ? '更新完成，容器重建后生效。' : '已提交更新。');
       renderSettings();
     });
-  });
+  }
+
+  const up = $('set-update');
+  if (up) up.addEventListener('click', () => confirmUpdate(v));
 
   $('set-save').addEventListener('click', () => {
     const patch = { theme: $('set-theme').value, project: projSel.value };
