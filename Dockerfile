@@ -27,10 +27,18 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+# 定义层在镜像里另存一份。运行期这些目录会被命名卷盖住，卷又只在第一次创建时
+# 拷一次镜像内容，之后仓库里新加的项目/专家卡进不去——web/seed.py 启动时从这个
+# 副本补种，补的是「卷里没有、历史上也没见过」的文件，不覆盖用户改过的。
+RUN mkdir -p /opt/aiemployee-defaults/07-assets \
+    && cp -a 06-experts 08-staffing 10-projects /opt/aiemployee-defaults/ \
+    && cp -a 07-assets/positions 07-assets/sop 07-assets/policies \
+             07-assets/skills 07-assets/registry /opt/aiemployee-defaults/07-assets/
+
 # 不用 root 跑：这人天天点「更新」，容器里多给它一条 root 权限没必要。
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
     && mkdir -p /data \
-    && chown -R app:app /app /data
+    && chown -R app:app /app /data /opt/aiemployee-defaults
 
 USER app
 

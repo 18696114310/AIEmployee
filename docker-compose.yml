@@ -4,7 +4,8 @@ name: aiemployee
 x-image: &image "${AIEMPLOYEE_IMAGE:-ghcr.io/18696114310/aiemployee:latest}"
 
 # 定义层与运行数据都挂卷：镜像更新只换代码，专家卡、注册表、排班、项目不动。
-# 卷第一次创建时从镜像内容播种，之后一直沿用。
+# 卷只在第一次创建时由 Docker 从镜像内容播种一次，之后跟镜像彻底脱钩；
+# 所以仓库里新加的定义靠 web/seed.py 在启动时补种（只补缺的，不覆盖改过的）。
 x-defs: &defs
   - data:/data
   - experts:/app/06-experts

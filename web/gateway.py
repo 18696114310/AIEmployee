@@ -54,6 +54,7 @@ model_admin = _load("web_model_admin", WEB_DIR / "model_admin.py")
 staffing_edit = _load("web_staffing_edit", WEB_DIR / "staffing_edit.py")
 assessment = _load("web_assessment", WEB_DIR / "assessment.py")
 release = _load("web_release", WEB_DIR / "release.py")  # 版本形态：镜像看仓库，源码看 git
+seed = _load("web_seed", WEB_DIR / "seed.py")  # 定义层补种：卷里的老部署看不到仓库新加的东西
 
 EXPERT_SERVICE_URL = os.getenv("EXPERT_SERVICE_URL", "http://127.0.0.1:8765").rstrip("/")
 API_KEY_ENV = "INVESTMENT_SYSTEM_API_KEY"
@@ -66,6 +67,10 @@ DUTY = {
 
 app = FastAPI(title="one-company web-gateway", version="2.0.0")
 release.VERSION_FALLBACK = app.version
+
+# 启动先补种一次：命名卷只会在第一次创建时拷镜像内容，之后仓库里新加的项目、
+# 专家卡、编制、岗位卡都不会自己出现。补完再对外服务，专家服务读同一份卷。
+seed.apply_and_log()
 
 @app.middleware("http")
 async def no_cache(request, call_next):
