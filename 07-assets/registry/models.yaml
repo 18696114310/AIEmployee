@@ -1,20 +1,6 @@
 version: 1
 default: local-qwen
 models:
-- id: mock
-  name: 离线演示模型
-  backend: mock
-  enabled: true
-  description: 不联网，按问题给一条确定结论。用来验证整条链路，不用于真实决策。
-  params:
-    context_window: 0
-    max_output: 0
-    tool_call: false
-    cost: 免费
-    strength: 链路验证
-    weakness: 不读真实数据，结论固定
-  route:
-    model: local-model
 - id: local-qwen
   name: 本地通义千问
   backend: openai-compatible
@@ -28,9 +14,26 @@ models:
     strength: 数据不出内网、可微调
     weakness: 显存占用高，并发受限于显卡
   route:
-    model: qwen2.5-32b
+    model: qwen3:14b
     base_url_env: MODEL_BASE_URL
     api_key_env: MODEL_API_KEY
+- id: cloud-codebuddy
+  name: CodeBuddy 网关
+  backend: openai-compatible
+  enabled: true
+  description: Mac mini 上的 CodeBuddy 网关，局域网直连、Bearer 鉴权，走桌面端登录态换取上游额度。
+  params:
+    context_window: 128000
+    max_output: 8192
+    tool_call: true
+    cost: 消耗 CodeBuddy 账号额度
+    strength: 推理强、可选模型多、上下文长
+    weakness: 依赖桌面端登录态，token 过期即失效；数据出内网
+  route:
+    model: deepseek-v4.1-flash
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
+
 - id: cloud-deepseek
   name: 云端 DeepSeek
   backend: openai-compatible
@@ -47,3 +50,207 @@ models:
     model: deepseek-chat
     base_url_env: MODEL_BASE_URL
     api_key_env: MODEL_API_KEY
+
+- id: cb-deepseek-v4-pro
+  name: CodeBuddy · DeepSeek V4 Pro
+  backend: openai-compatible
+  enabled: false
+  description: 经 CodeBuddy 网关调用 deepseek-v4-pro；数据经腾讯云，依赖桌面端登录态。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 消耗 CodeBuddy 额度
+    strength: 待实测
+    weakness: 能力参数未实测；数据出内网
+  route:
+    model: deepseek-v4-pro
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
+
+- id: cb-minimax-m2-7
+  name: CodeBuddy · MiniMax M2.7
+  backend: openai-compatible
+  enabled: false
+  description: 经 CodeBuddy 网关调用 minimax-m2.7；数据经腾讯云，依赖桌面端登录态。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 消耗 CodeBuddy 额度
+    strength: 待实测
+    weakness: 能力参数未实测；数据出内网
+  route:
+    model: minimax-m2.7
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
+
+- id: cb-glm-5-3
+  name: CodeBuddy · GLM-5.3
+  backend: openai-compatible
+  enabled: false
+  description: 经 CodeBuddy 网关调用 glm-5.3；数据经腾讯云，依赖桌面端登录态。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 消耗 CodeBuddy 额度
+    strength: 待实测
+    weakness: 能力参数未实测；数据出内网
+  route:
+    model: glm-5.3
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
+
+- id: cb-glm-5-3-flash
+  name: CodeBuddy · GLM-5.3 Flash
+  backend: openai-compatible
+  enabled: false
+  description: 经 CodeBuddy 网关调用 glm-5.3-flash；数据经腾讯云，依赖桌面端登录态。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 消耗 CodeBuddy 额度
+    strength: 待实测
+    weakness: 能力参数未实测；数据出内网
+  route:
+    model: glm-5.3-flash
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
+
+- id: cb-kimi-k3-1
+  name: CodeBuddy · Kimi K3
+  backend: openai-compatible
+  enabled: false
+  description: 经 CodeBuddy 网关调用 kimi-k3-1；数据经腾讯云，依赖桌面端登录态。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 消耗 CodeBuddy 额度
+    strength: 待实测
+    weakness: 能力参数未实测；数据出内网
+  route:
+    model: kimi-k3-1
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
+
+- id: cb-hy4-preview-x
+  name: CodeBuddy · 混元 4 Preview
+  backend: openai-compatible
+  enabled: false
+  description: 经 CodeBuddy 网关调用 hy4-preview-x；数据经腾讯云，依赖桌面端登录态。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 消耗 CodeBuddy 额度
+    strength: 待实测
+    weakness: 能力参数未实测；数据出内网
+  route:
+    model: hy4-preview-x
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
+
+- id: cb-hunyuan-chat
+  name: CodeBuddy · 混元 Chat
+  backend: openai-compatible
+  enabled: false
+  description: 经 CodeBuddy 网关调用 hunyuan-chat；数据经腾讯云，依赖桌面端登录态。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 消耗 CodeBuddy 额度
+    strength: 待实测
+    weakness: 能力参数未实测；数据出内网
+  route:
+    model: hunyuan-chat
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
+
+- id: cb-step-5-preview
+  name: CodeBuddy · Step-5 Preview
+  backend: openai-compatible
+  enabled: false
+  description: 经 CodeBuddy 网关调用 step-5-preview；数据经腾讯云，依赖桌面端登录态。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 消耗 CodeBuddy 额度
+    strength: 待实测
+    weakness: 能力参数未实测；数据出内网
+  route:
+    model: step-5-preview
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
+
+- id: cb-mimo-v2-6-pro
+  name: CodeBuddy · MIMO V2.6 Pro
+  backend: openai-compatible
+  enabled: false
+  description: 经 CodeBuddy 网关调用 mimo-v2.6-pro；数据经腾讯云，依赖桌面端登录态。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 消耗 CodeBuddy 额度
+    strength: 待实测
+    weakness: 能力参数未实测；数据出内网
+  route:
+    model: mimo-v2.6-pro
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
+
+- id: cb-minimax-m3-1-flash
+  name: CodeBuddy · MiniMax M3.1 Flash
+  backend: openai-compatible
+  enabled: false
+  description: 经 CodeBuddy 网关调用 minimax-m3.1-flash；数据经腾讯云，依赖桌面端登录态。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 消耗 CodeBuddy 额度
+    strength: 待实测
+    weakness: 能力参数未实测；数据出内网
+  route:
+    model: minimax-m3.1-flash
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
+
+- id: cb-kimi-k3-1-pro
+  name: CodeBuddy · Kimi K3.1 Pro
+  backend: openai-compatible
+  enabled: false
+  description: 经 CodeBuddy 网关调用 kimi-k3.1-pro；数据经腾讯云，依赖桌面端登录态。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 消耗 CodeBuddy 额度
+    strength: 待实测
+    weakness: 能力参数未实测；数据出内网
+  route:
+    model: kimi-k3.1-pro
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
+
+- id: cb-hy4flash
+  name: CodeBuddy · 混元 4 Flash
+  backend: openai-compatible
+  enabled: false
+  description: 经 CodeBuddy 网关调用 hy4flash；数据经腾讯云，依赖桌面端登录态。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    cost: 消耗 CodeBuddy 额度
+    strength: 待实测
+    weakness: 能力参数未实测；数据出内网
+  route:
+    model: hy4flash
+    base_url_env: CODEBUDDY_BASE_URL
+    api_key_env: CODEBUDDY_API_KEY
