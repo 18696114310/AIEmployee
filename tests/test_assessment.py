@@ -171,6 +171,7 @@ def test_gateway_assessment_routes(assessment, data_dir, monkeypatch):
         assert ok.status_code == 200
         assert ok.json()["final"] == 92.0
         staff = client.get("/api/projects/investment-system/staff").json()
-        card = staff[0]["experts"][0]
+        # 部门顺序会随在岗卡增删变化，按人找卡片，别按 staff[0] 的位置取。
+        card = next(e for d in staff for e in d["experts"] if e["id"] == "redteam")
         assert card["assessment"]["source"] == "override"
         assert card["assessment"]["final"] == 92.0
