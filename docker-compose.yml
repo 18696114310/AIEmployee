@@ -48,8 +48,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
-    labels:
-      com.centurylinklabs.watchtower.enable: "true"
 
   # 专家服务：控制台转发 /investigate 用。模型地址与密钥从 .env 读。
   expert:
@@ -69,21 +67,44 @@ services:
     volumes: *defs
     expose:
       - "8765"
-    labels:
-      com.centurylinklabs.watchtower.enable: "true"
 
-  # 可选：没人点「更新」也能自己跟新镜像。启用方式：
-  #   1) .env 里写 APP_AUTO_UPDATE=true
-  #   2) docker compose --profile auto up -d
-  # 它每 10 分钟看一次带上面那个 label 的容器，有新版就拉下来重建。
+  # 更新执行者：容器换不掉自己的镜像，pull + up 只能由容器外的进程做。
+  # web 只往 data 卷里写一个请求文件，真正碰 docker.sock 的只有这一个容器；
+  # 它把 pull 和重建做完，再把结果写回 status.json 供页面轮询。
+  # 代码在主镜像里（/app/ops/updater），不另建镜像，`docker compose pull` 照旧可用。
+  # 注意 UPDATE_SERVICES 只列 web 和 expert：这个容器把仓库挂在 /proj，
+  # 它自己那份配置里的 `.` 会解析成 /proj 而不是宿主机路径，所以它永远不重建自己。
   updater:
-    image: containrrr/watchtower:1.7.1
+    image: *image
     container_name: aiemployee-updater
-    profiles: ["auto"]
     restart: unless-stopped
+    # 要读 /var/run/docker.sock，只能 root；它只跑一个几十行的脚本，不接外部请求
+    user: "0:0"
+    command: ["python3", "-u", "/app/ops/updater/updater.py"]
+    environment:
+      UPDATE_DIR: /data/update
+      COMPOSE_DIR: /proj
+      UPDATE_PROJECT: aiemployee
+      UPDATE_SERVICES: "web expert"
+      WEB_CONTAINER: aiemployee-web
+      UPDATE_HEALTH_TIMEOUT: "120"
+      IMAGE_REF: ${AIEMPLOYEE_IMAGE:-ghcr.io/18696114310/aiemployee:latest}
+      # 嵌套 compose 也从这里读，跟宿主机那一份保持一致，否则会被判成配置变更而反复重建
+      AIEMPLOYEE_IMAGE: ${AIEMPLOYEE_IMAGE:-ghcr.io/18696114310/aiemployee:latest}
+      # 定时跟新：APP_AUTO_UPDATE=true 时每 10 分钟看一次；手动触发不受影响
+      APP_AUTO_UPDATE: ${APP_AUTO_UPDATE:-false}
+      AUTO_INTERVAL: ${APP_AUTO_UPDATE_INTERVAL:-0}
+      # 私有镜像：复用控制台检查更新的那对凭据
+      APP_REGISTRY_USER: ${APP_REGISTRY_USER:-}
+      APP_REGISTRY_TOKEN: ${APP_REGISTRY_TOKEN:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-    command: --interval 600 --label-enable --cleanup
+      # compose 文件与 .env 只读挂进来：改过 .env 也能一并生效
+      - .:/proj:ro
+      - data:/data
+    # 镜像自带的 HEALTHCHECK 探的是 8000 端口，这里没有 web，关掉免得一直 unhealthy
+    healthcheck:
+      disable: true
 
 volumes:
   data:

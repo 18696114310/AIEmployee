@@ -97,12 +97,25 @@ def test_inspect_remote_reports_missing_tag():
 
 def _snapshot(monkeypatch, tmp_path, **env):
     monkeypatch.setattr(release, "REPO_ROOT", tmp_path)
-    for key in ("APP_MODE", "APP_IMAGE", "APP_COMMIT", "APP_VERSION", "APP_BUILD_TIME", "APP_UPDATE_HOOK"):
+    for key in (
+        "APP_MODE", "APP_IMAGE", "APP_COMMIT", "APP_VERSION", "APP_BUILD_TIME", "APP_UPDATE_HOOK",
+        "AIEMPLOYEE_UPDATE_MODE", "AIEMPLOYEE_DATA_DIR", "APP_AUTO_UPDATE",
+    ):
         monkeypatch.delenv(key, raising=False)
+    # 更新请求目录指向临时目录：本机不该有 /data，也不该碰到真的 updater
+    monkeypatch.setenv("AIEMPLOYEE_UPDATE_DIR", str(tmp_path / "update"))
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     release.invalidate()
     return release.snapshot()
+
+
+def _heartbeat(tmp_path) -> Path:
+    """updater 活着的样子：往自己的目录里每秒碰一次心跳文件。"""
+    folder = tmp_path / "update"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "updater.alive").write_text("2026-12-14T12:00:00+00:00", encoding="utf-8")
+    return folder
 
 
 def test_image_mode_flags_new_image(monkeypatch, tmp_path):
@@ -150,3 +163,59 @@ def test_apply_needs_confirmation(monkeypatch, tmp_path):
     _snapshot(monkeypatch, tmp_path, APP_MODE="image", APP_IMAGE=IMAGE)
     with pytest.raises(ValueError):
         release.apply("update")
+
+
+def test_sidecar_mode_when_updater_heartbeats(monkeypatch, tmp_path):
+    """updater 有心跳，页面才敢出现「立即更新」；没心跳就老实给命令。"""
+    monkeypatch.setattr(release, "remote_image", lambda ref, force=False: {
+        "state": "ok", "error": "", "revision": "c" * 40, "version": "2.3.0",
+        "created": "", "digest": "sha256:" + "9" * 64,
+    })
+    _heartbeat(tmp_path)
+    data = _snapshot(monkeypatch, tmp_path, APP_MODE="image", APP_IMAGE=IMAGE, APP_COMMIT=COMMIT)
+    assert data["update_mode"] == "sidecar"
+    assert data["self_update"] is True
+    assert data["deploy"]["sidecar_alive"] is True
+    assert "直接更新" in data["note"]
+
+
+def test_apply_dispatches_request_and_refuses_double_click(monkeypatch, tmp_path):
+    """派单只写文件就返回；第二次点必须被挡住，不能同时跑两遍 pull。"""
+    folder = _heartbeat(tmp_path)
+    _snapshot(monkeypatch, tmp_path, APP_MODE="image", APP_IMAGE=IMAGE, APP_COMMIT=COMMIT)
+
+    first = release.apply("UPDATE", by="web-console")
+    assert first["status"] == "dispatched"
+    request = json.loads((folder / "request.json").read_text(encoding="utf-8"))
+    assert request["id"] == first["id"]
+    assert request["by"] == "web-console"
+
+    assert release.apply("UPDATE")["status"] == "busy"
+
+
+def test_update_status_prefers_pending_files(monkeypatch, tmp_path):
+    """文件在不在比上次的状态可信：上一条 done 没盖住新请求。"""
+    folder = _heartbeat(tmp_path)
+    monkeypatch.setenv("AIEMPLOYEE_UPDATE_DIR", str(folder))
+    (folder / "status.json").write_text(json.dumps({"phase": "done", "message": "上次跑完了"}), encoding="utf-8")
+
+    (folder / "request.json").write_text("{}", encoding="utf-8")
+    assert release.update_status()["phase"] == "queued"
+
+    (folder / "request.json").unlink()
+    (folder / "running.json").write_text("{}", encoding="utf-8")
+    assert release.update_status()["phase"] == "running"
+
+    (folder / "running.json").unlink()
+    assert release.update_status()["phase"] == "done"
+
+
+def test_update_status_flags_dead_updater(monkeypatch, tmp_path):
+    """状态停在 running 又没有心跳，说明进程没了；不能一直显示「进行中」。"""
+    folder = tmp_path / "update"
+    folder.mkdir()
+    monkeypatch.setenv("AIEMPLOYEE_UPDATE_DIR", str(folder))
+    (folder / "status.json").write_text(json.dumps({"phase": "running", "message": "拉取中"}), encoding="utf-8")
+    status = release.update_status()
+    assert status["phase"] == "failed"
+    assert status["alive"] is False

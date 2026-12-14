@@ -2259,11 +2259,19 @@ async function renderSettings() {
     ? `<div class="set-warn">本地有 <b>${esc(v.dirty)}</b> 处未提交改动，更新会先停在提交这一步，不会覆盖你的修改。${(v.dirty_files || []).length ? `<br><span class="muted">${v.dirty_files.map((f) => esc(f)).join('<br>')}</span>` : ''}</div>`
     : '';
 
+  // 镜像模式下有没有人能替容器换镜像：sidecar 是随 compose 起的更新进程
+  const sidecar = isImage && v.update_mode === 'sidecar';
+  const updaterDown = sidecar && deploy.sidecar_alive === false;
+
   const updateBtn = isImage
-    ? (v.self_update ? '<button id="set-update" class="btn primary">立即更新</button>' : '')
+    ? (v.self_update ? `<button id="set-update" class="btn primary" ${updaterDown ? 'disabled' : ''}>立即更新</button>` : '')
     : `<button id="set-update" class="btn primary" ${v.updatable ? '' : 'disabled'}>拉取并更新</button>`;
 
-  // 镜像模式下容器换不掉自己的镜像，能做的只是把宿主机那两行递到手上。
+  const downHint = updaterDown
+    ? '<div class="set-warn">更新进程 <b>updater</b> 没在跑，现在点也不会有反应。先看 <b>docker compose ps</b>，再看 <b>docker logs aiemployee-updater</b>。</div>'
+    : '';
+
+  // 没有更新进程时，容器换不掉自己的镜像，能做的只是把宿主机那两行递到手上。
   const cmdBlock = (isImage && !v.self_update)
     ? `<div class="set-cmd">
         <div class="set-cmd-head"><span>在宿主机执行</span><button id="set-copy" class="btn tiny">复制</button></div>
@@ -2274,7 +2282,9 @@ async function renderSettings() {
   const foot = isImage
     ? (deploy.auto_update
         ? '这台机器开了自动更新，每 10 分钟自己拉一次新镜像，不必手动执行。'
-        : '拉取后容器会重建，重建期间页面会短暂断开；刷新后即为新版本。')
+        : v.self_update
+          ? '点「立即更新」由更新进程拉取并重建容器，期间页面会断开十几秒，之后自动刷新。'
+          : '容器换不掉自己的镜像：把上面两行在宿主机执行。')
     : '更新只做快进合并；确认后才会拉取。更新完需要重启服务，新代码才会生效。';
 
   $('tab-body').innerHTML = `
@@ -2283,6 +2293,7 @@ async function renderSettings() {
       <p class="card-sub">${esc(v.note || '')}</p>
       ${verRows}
       ${dirtyHint}
+      ${downHint}
       <div class="set-actions">
         <button id="set-check" class="btn">检查更新</button>
         ${updateBtn}
@@ -2337,7 +2348,7 @@ async function renderSettings() {
   const up = $('set-update');
   if (up) up.addEventListener('click', () => {
     const body = isImage
-      ? `<p>会让宿主机拉取最新镜像并重建容器，正在跑的流程会断开，页面需要刷新。</p>
+      ? `<p>会由更新进程拉取最新镜像并重建容器，正在跑的流程会断开，页面稍后自动刷新。</p>
          <p class="muted">当前 <b>${esc(v.commit || '—')}</b>，仓库里是 <b>${esc(v.remote_commit || '—')}</b>。</p>`
       : `<p>会把远端的 ${esc(v.commit || '当前版本')} 之后的新提交快进合并到本地。更新后需要重启服务。</p>`;
     showModal('确认更新', `${body}
@@ -2347,6 +2358,8 @@ async function renderSettings() {
       const res = await post('/api/system/update', { confirm: 'UPDATE' });
       hideModal();
       if (res.detail) { $('set-msg').textContent = `更新失败：${errText(res.detail)}`; return; }
+      // 派单成功（或上一单还在跑）就别等回话了：重建时会话要断，进度靠轮询
+      if (res.status === 'dispatched' || res.status === 'busy') { await followUpdate(); return; }
       $('set-msg').textContent = res.message || (res.restart_required ? '更新完成，容器重建后生效。' : '已提交更新。');
       renderSettings();
     });
@@ -2358,6 +2371,38 @@ async function renderSettings() {
     document.documentElement.setAttribute('data-theme', patch.theme);
     flowToast('偏好已保存');
   });
+}
+
+/* 更新是异步的：updater 拉完镜像会重建 web 容器，这次请求注定断在半路，
+ * 所以不看返回值，只看状态文件。连不上不等于失败——能连上恰恰说明新容器起来了。 */
+async function followUpdate(deadline = Date.now() + 180000) {
+  const say = (text) => { const el = $('set-msg'); if (el) el.textContent = text; };
+  say('已交给更新进程，正在拉取镜像…');
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 2000));
+    let st = null;
+    try {
+      st = await api('/api/system/update/status');
+    } catch (e) {
+      say('容器正在重建，这期间连不上是正常的…');
+      continue;
+    }
+    if (!st) continue;
+    if (st.message) say(st.message);
+    if (st.phase === 'done' || st.phase === 'current') {
+      flowToast(st.phase === 'done' ? '已更新，正在刷新页面' : '仓库里没有新镜像，未重建容器');
+      say(st.message || '更新完成');
+      setTimeout(() => location.reload(), 1200);
+      return;
+    }
+    if (st.phase === 'failed') {
+      flowToast('更新失败', true);
+      say(`更新失败：${st.message || '未知原因'}${st.rolled_back ? '（已回滚到更新前的镜像）' : ''}`);
+      if (currentTab === 'settings') renderSettings();
+      return;
+    }
+  }
+  say('等了 3 分钟还没有结果。刷新页面看版本，或 docker logs aiemployee-updater 看卡在哪。');
 }
 
 function initTheme() {

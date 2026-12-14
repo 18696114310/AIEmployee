@@ -1217,15 +1217,22 @@ def system_version_refresh() -> dict[str, Any]:
     return release.snapshot(force=True)
 
 
+@app.get("/api/system/update/status")
+def system_update_status() -> dict[str, Any]:
+    """更新进度。重建 web 容器时页面必然断开，回来后就靠这个接口问结果。"""
+    return release.update_status()
+
+
 @app.post("/api/system/update")
 def system_update(body: dict[str, Any]) -> dict[str, Any]:
     """确认后更新。
 
-    镜像模式容器改不了自己的镜像：返回宿主机要执行的命令；配了更新钩子才代为触发。
+    镜像模式交给容器外的 updater：写个请求就返回，真正的 pull + up 在那边跑，
+    结果用 /api/system/update/status 轮询。没有 updater 时退回宿主机命令。
     源码模式做快进合并，有本地改动时拒绝，避免覆盖手工修改。
     """
     try:
-        result = release.apply(str(body.get("confirm", "")))
+        result = release.apply(str(body.get("confirm", "")), by=WEB_OPERATOR)
     except ValueError:
         raise HTTPException(400, detail={"code": "CONFIRM_REQUIRED", "message": "请输入 UPDATE 确认"}) from None
     if result.get("status") == "blocked":

@@ -3,16 +3,20 @@
 镜像模式（容器里跑）：版本来自构建时写进镜像的 APP_* 变量，检查更新问镜像仓库有没有新镜像。
 源码模式（本机直接跑 uvicorn）：版本来自 git，检查更新问 git 远端，更新就是快进合并。
 
-镜像模式下容器改不了自己的镜像，所以「更新」只能在宿主机执行 pull + up。
+镜像模式下容器改不了自己的镜像，真正的 pull + up 由容器外的 updater 做（见
+ops/updater/updater.py）。这里只往共享目录写一个请求文件就返回：重建 web 容器时
+这条连接必然断，等结果只会等来一个超时，结果得靠前端轮询 update_status。
 """
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import re
 import subprocess
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -66,6 +70,103 @@ def _arch() -> str:
 
 def _platform() -> str:
     return _env("APP_PLATFORM", f"linux/{_arch()}")
+
+
+# ---------- 更新通道 ----------
+# sidecar：同卷里有 updater 在听（compose 起的默认形态）
+# hook：外部钩子接管（老办法，保留兼容）
+# manual：容器不碰，只把宿主机那两行命令递到手上
+UPDATE_MODES = ("sidecar", "hook", "manual")
+
+
+def update_dir() -> Path:
+    """请求与状态都在这个目录：web 写 request，updater 写 status。"""
+    explicit = _env("AIEMPLOYEE_UPDATE_DIR")
+    if explicit:
+        return Path(explicit)
+    return Path(_env("AIEMPLOYEE_DATA_DIR", "/data")) / "update"
+
+
+def updater_alive(ttl: float = 90.0) -> bool:
+    """updater 每秒碰一次心跳文件；心跳停了就别把请求递给一个不在的进程。"""
+    try:
+        return time.time() - (update_dir() / "updater.alive").stat().st_mtime < ttl
+    except OSError:
+        return False
+
+
+def update_mode() -> str:
+    raw = _env("AIEMPLOYEE_UPDATE_MODE").lower()
+    if raw in UPDATE_MODES:
+        return raw  # 显式指定以它为准：排障与测试时不必真起一个 updater
+    if _env("APP_UPDATE_HOOK"):
+        return "hook"
+    if mode() == "image" and updater_alive():
+        return "sidecar"
+    return "manual"
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json(path: Path, data: dict) -> None:
+    """先写临时文件再改名：updater 不会读到半截 JSON。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def dispatch(by: str = "") -> dict[str, Any]:
+    """把更新交给 updater 就返回，不等它跑完。"""
+    folder = update_dir()
+    if (folder / "request.json").exists() or (folder / "running.json").exists():
+        return {"status": "busy", "message": "上一次更新还没跑完，等它结束再点。"}
+    token = uuid.uuid4().hex[:12]
+    try:
+        _write_json(folder / "request.json", {"id": token, "by": by or "web-console", "at": _now_utc()})
+    except OSError as exc:
+        return {"status": "error", "message": f"更新请求写不进去：{type(exc).__name__}"}
+    invalidate()
+    return {
+        "status": "dispatched",
+        "id": token,
+        "restart_required": True,
+        "message": "已交给更新进程，正在拉取镜像；容器重建时页面会断开十几秒。",
+    }
+
+
+def update_status() -> dict[str, Any]:
+    """文件在不在比状态文件可信：进程被打断时状态会停在 running 上。"""
+    folder = update_dir()
+    stored = _read_json(folder / "status.json")
+    message = str(stored.get("message") or "")
+    if (folder / "request.json").exists():
+        phase = "queued"
+    elif (folder / "running.json").exists():
+        phase = "running"
+    else:
+        phase = str(stored.get("phase") or "idle")
+        # 只有状态文件说 running、却既没请求也没心跳，才是真失联
+        if phase == "running" and not updater_alive():
+            phase = "failed"
+            message = "更新进程失联，进度停在半路；看一眼 docker logs aiemployee-updater"
+    return {
+        "phase": phase,
+        "message": message,
+        "id": str(stored.get("id") or ""),
+        "from_commit": str(stored.get("from_commit") or ""),
+        "to_commit": str(stored.get("to_commit") or ""),
+        "rolled_back": bool(stored.get("rolled_back")),
+        "log": str(stored.get("log") or "")[:600],
+        "finished_at": str(stored.get("finished_at") or ""),
+        "alive": updater_alive(),
+        "checked_at": _now_utc(),
+    }
 
 
 # ---------- 镜像地址解析 ----------
@@ -244,9 +345,12 @@ def _image_snapshot(force: bool) -> dict[str, Any]:
         has_update = remote["manifest_digest"] != local_digest
     else:
         has_update = False
-    hook = _env("APP_UPDATE_HOOK")
+    target = update_mode()
+    alive = updater_alive()
     if has_update:
         state_text = f"仓库里有新镜像 {remote_commit[:8] or remote.get('digest', '')[:12] or '（无版本标签）'}。"
+        if target == "sidecar":
+            state_text += "可以在控制台直接更新。"
     elif remote.get("state") == "error":
         state_text = "暂时连不上镜像仓库，无法判断是否有新版本。"
     else:
@@ -263,11 +367,14 @@ def _image_snapshot(force: bool) -> dict[str, Any]:
         "remote_commit": remote_commit[:8],
         "has_update": has_update,
         "updatable": False,
-        "self_update": bool(hook),
+        "self_update": target in ("sidecar", "hook"),
+        "update_mode": target,
         "dirty": 0,
         "dirty_files": [],
         "deploy": {
             "auto_update": _env("APP_AUTO_UPDATE") in ("1", "true", "yes"),
+            "update_mode": target,
+            "sidecar_alive": alive,
             "commands": ["docker compose pull", "docker compose up -d"],
         },
         "remote_state": remote.get("state", "unknown"),
@@ -326,19 +433,23 @@ def snapshot(force: bool = False) -> dict[str, Any]:
     return data
 
 
-def apply(confirm: str) -> dict[str, Any]:
-    """执行更新。源码模式快进合并；镜像模式交回宿主机（或调用已配置的更新钩子）。"""
+def apply(confirm: str, by: str = "") -> dict[str, Any]:
+    """执行更新。源码模式快进合并；镜像模式交给 updater / 钩子 / 手工命令。"""
     if str(confirm) != "UPDATE":
         raise ValueError("CONFIRM_REQUIRED")
 
     if mode() == "image":
-        hook = _env("APP_UPDATE_HOOK")
-        if not hook:
+        target = update_mode()
+        if target == "sidecar":
+            # 只写请求就返回：重建 web 容器时这次请求注定断在半路
+            return dispatch(by)
+        if target != "hook":
             return {
                 "status": "manual",
-                "message": "容器改不了自己的镜像，请在宿主机执行下面的命令。",
+                "message": "容器改不了自己的镜像，也没找到更新进程，请在宿主机执行下面的命令。",
                 "commands": ["docker compose pull", "docker compose up -d"],
             }
+        hook = _env("APP_UPDATE_HOOK")
         try:
             with httpx.Client(timeout=20.0) as client:
                 resp = client.post(hook, json={"action": "pull-and-up"})

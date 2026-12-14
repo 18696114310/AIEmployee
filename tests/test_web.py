@@ -404,3 +404,36 @@ def test_set_minister_rejects_unregistered_expert(client, tmp_path, monkeypatch)
     )
     assert resp.status_code == 400
     assert resp.json()["detail"]["code"] == "EXPERT_NOT_REGISTERED"
+
+
+def test_update_status_endpoint(client, monkeypatch, tmp_path):
+    """前端轮询的进度接口：状态文件里是什么就回什么。"""
+    folder = tmp_path / "update"
+    folder.mkdir()
+    monkeypatch.setenv("AIEMPLOYEE_UPDATE_DIR", str(folder))
+    (folder / "status.json").write_text(json.dumps({"phase": "done", "message": "已更新"}), encoding="utf-8")
+    data = client.get("/api/system/update/status").json()
+    assert data["phase"] == "done"
+    assert data["message"] == "已更新"
+
+
+def test_update_endpoint_hands_off_to_updater(client, monkeypatch, tmp_path):
+    """有 updater 时只写请求文件就返回，不在这儿等 pull 跑完。"""
+    folder = tmp_path / "update"
+    folder.mkdir()
+    (folder / "updater.alive").write_text("2026-12-14T12:00:00+00:00", encoding="utf-8")
+    monkeypatch.setenv("AIEMPLOYEE_UPDATE_DIR", str(folder))
+    monkeypatch.setenv("AIEMPLOYEE_UPDATE_MODE", "sidecar")
+    monkeypatch.setenv("APP_MODE", "image")
+
+    resp = client.post("/api/system/update", json={"confirm": "UPDATE"})
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "dispatched"
+    assert (folder / "request.json").exists()
+    assert client.get("/api/system/update/status").json()["phase"] == "queued"
+
+
+def test_update_endpoint_needs_confirmation(client):
+    resp = client.post("/api/system/update", json={"confirm": "update"})
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["code"] == "CONFIRM_REQUIRED"

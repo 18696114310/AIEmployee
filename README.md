@@ -18,11 +18,16 @@
 
 ```bash
 cp .env.example .env                          # 填调用方密钥与模型地址
-docker compose up -d                          # 控制台 :8000，专家服务在内部 8765
-docker compose pull && docker compose up -d   # 更新：只换镜像，数据与定义不动
+docker compose pull && docker compose up -d    # 控制台 :8000，专家服务在内部 8765，updater 待命
 ```
 
-镜像由 `.github/workflows/docker.yml` 在推到 main 时构建，发布到 `ghcr.io/18696114310/aiemployee`。控制台「设置 → 版本」拿当前 tag 去问仓库，比对镜像标签里的 commit：容器换不掉自己的镜像，所以更新给的是宿主机要执行的那两行命令。要它自己跟新，`.env` 里写 `APP_AUTO_UPDATE=true` 并 `docker compose --profile auto up -d`。
+之后的更新不必再登宿主机：控制台「设置 → 版本」里点「立即更新」即可。
+
+镜像由 `.github/workflows/docker.yml` 在推到 main 时构建，发布到 `ghcr.io/18696114310/aiemployee`。控制台「设置 → 版本」拿当前 tag 去问仓库，比对镜像标签里的 commit，有新版页面上直接点「立即更新」。
+
+容器换不掉自己的镜像，所以那一步由 `updater` 容器代做（`ops/updater/updater.py`，见 compose 里同名服务）：控制台只往 `data` 卷写一个请求文件就返回，updater 执行 `docker compose pull` 和 `up -d`，把进度写回状态文件，页面轮询到结果后自动刷新。只有这一个容器挂 `docker.sock`，web 进程拿不到宿主机权限。重建期间页面会断开十几秒，属于预期。
+
+要它自己跟新，`.env` 里写 `APP_AUTO_UPDATE=true`，updater 每 10 分钟拉一次。想退回手工更新，把 `AIEMPLOYEE_UPDATE_MODE` 设成 `manual`，页面就会显示宿主机要执行的两行命令。
 
 专家卡、注册表、排班、项目与 `/data` 都挂在卷上，第一次创建时从镜像内容播种，之后换镜像不会覆盖。
 
@@ -51,6 +56,7 @@ python -m uvicorn gateway:app --app-dir web --port 8000
 | `08-staffing/` | 在岗卡：部门与专家的绑定 |
 | `07-assets/services/` | 专家服务、任务系统、治理模块 |
 | `07-assets/tools/` | asset-add、project-bootstrap 等工具 |
+| `ops/` | 容器外的运维进程：`updater` 拉镜像并重建，是唯一挂 `docker.sock` 的容器 |
 | `13-checks/` | 开工前、进行中、交付时、关闭后四道检查 |
 
 ## 当前状态
