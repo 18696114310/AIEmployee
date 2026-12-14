@@ -97,3 +97,55 @@ def test_can_be_switched_off(tmp_path, monkeypatch):
     defaults = _defaults(tmp_path, {"06-experts/a/expert.md": "x"})
     monkeypatch.setenv("AIEMPLOYEE_SEED", "off")
     assert _apply(tmp_path, defaults=defaults) == []
+
+
+def test_follows_default_when_nobody_touched_the_file(tmp_path):
+    """补进去之后没人动过，镜像里的默认值改了就应该跟——否则改仓库等于没改。"""
+    mount = tmp_path / "mounts" / "06-experts" / "a" / "expert.md"
+    old = _defaults(tmp_path, {"06-experts/a/expert.md": "第一版"})
+    _apply(tmp_path, defaults=old)
+    assert mount.read_text(encoding="utf-8") == "第一版"
+
+    new = _defaults(tmp_path, {"06-experts/a/expert.md": "第二版"})
+    report = {}
+    added = _apply(tmp_path, defaults=new, report=report)
+    assert added == []  # 不是"补"，是"跟"
+    assert report["followed"] == ["06-experts/a/expert.md"]
+    assert mount.read_text(encoding="utf-8") == "第二版"
+
+
+def test_stops_following_after_a_human_edit(tmp_path):
+    """人改过之后，默认值再怎么变也不许盖回去。"""
+    mount = tmp_path / "mounts" / "06-experts" / "a" / "expert.md"
+    first = _defaults(tmp_path, {"06-experts/a/expert.md": "第一版"})
+    _apply(tmp_path, defaults=first)
+    mount.write_text("人手改的", encoding="utf-8")
+
+    report = {}
+    _apply(tmp_path, defaults=_defaults(tmp_path, {"06-experts/a/expert.md": "第二版"}), report=report)
+    assert report["drifted"] == ["06-experts/a/expert.md"]
+    assert mount.read_text(encoding="utf-8") == "人手改的"
+
+    # 之后彻底归用户：再变也不报、不改
+    report2 = {}
+    _apply(tmp_path, defaults=_defaults(tmp_path, {"06-experts/a/expert.md": "第三版"}), report=report2)
+    assert report2["drifted"] == []
+    assert mount.read_text(encoding="utf-8") == "人手改的"
+
+
+def test_preexisting_file_is_reported_once_and_never_overwritten(tmp_path):
+    """老部署没有指纹：卷里已有且与镜像不同，第一次报一声，此后归用户。"""
+    mount = tmp_path / "mounts" / "06-experts" / "b" / "expert.md"
+    mount.parent.mkdir(parents=True)
+    mount.write_text("老镜像或人改的", encoding="utf-8")
+
+    report = {}
+    _apply(tmp_path, defaults=_defaults(tmp_path, {"06-experts/b/expert.md": "仓库新版"}), report=report)
+    assert report["drifted"] == ["06-experts/b/expert.md"]
+    assert mount.read_text(encoding="utf-8") == "老镜像或人改的"
+
+    report2 = {}
+    _apply(tmp_path, defaults=_defaults(tmp_path, {"06-experts/b/expert.md": "仓库更新版"}), report=report2)
+    assert report2["drifted"] == []
+    assert mount.read_text(encoding="utf-8") == "老镜像或人改的"
+
