@@ -134,6 +134,57 @@ function renderNav() {
     renderNav();
     renderProject();
   }));
+  renderTabbar();
+}
+
+/* ---------- 底部页签（仅窄屏可见） ----------
+ * 四个日常入口常驻底部，其余页签走“更多”开抽屉——抽屉里本来就有完整导航，
+ * 不重复实现一套。只在 mobile.css 加载时 display 生效，桌面端始终保持隐藏。
+ * 计数与侧栏同源（同一批 window 变量），不额外请求。 */
+const TABS = [['overview', '概览'], ['staff', '专家'], ['flows', '流程'], ['tasks', '任务']];
+
+function tabbarHtml() {
+  const counts = {
+    staff: currentProject ? String(sumStaff()) : '',
+    flows: currentFlowRunning() ? String(currentFlowRunning()) : '',
+    tasks: window.__taskPending ? String(window.__taskPending) : '',
+  };
+  const items = TABS.map(([id, label]) => {
+    const n = counts[id] || '';
+    const alert = id === 'tasks' || id === 'flows';
+    return `<button class="tab-item ${id === currentTab ? 'on' : ''}" data-tab="${id}" aria-label="${label}">
+      <span class="ti-ico">${ICON[id]}${n ? `<i class="ti-count ${alert ? 'alert' : ''}">${n}</i>` : ''}</span>
+      <span class="ti-label">${label}</span>
+    </button>`;
+  }).join('');
+  // 当前页签不在底部四格里时，“更多”高亮，避免出现“哪个都没选中”的空状态
+  const onMore = !TABS.some(([id]) => id === currentTab);
+  const dot = window.__gateBlocked ? '<i class="ti-dot"></i>' : '';
+  return `${items}<button class="tab-item more ${onMore ? 'on' : ''}" data-tab-more aria-label="更多页签">
+    <span class="ti-ico">⋯${dot}</span><span class="ti-label">更多</span>
+  </button>`;
+}
+
+function renderTabbar() {
+  const bar = $('tabbar');
+  if (!bar) return;
+  bar.innerHTML = tabbarHtml();
+  bar.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.tab;
+    // 再点当前页签＝回到顶部，省一次上滑
+    if (id === currentTab) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    currentTab = id;
+    try { history.replaceState(null, '', `#${id}`); } catch (e) {}
+    if (window.__aiNav) window.__aiNav.close();
+    // 页签是全局入口：在二级页面（专家详情抽屉）里也能直接跳走，先把抽屉收掉，
+    // 否则详情内容会停留在新页面上方，看起来像没跳。表单弹窗不算——那里有未提交的输入。
+    if ($('drawer') && !$('drawer').hidden) hideStaffDrawer();
+    renderNav();
+    renderProject();
+    window.scrollTo(0, 0);
+  }));
+  const more = bar.querySelector('[data-tab-more]');
+  if (more) more.addEventListener('click', () => { if (window.__aiNav) window.__aiNav.open(); });
 }
 
 function renderSwitcher() {
@@ -2348,3 +2399,31 @@ async function init() {
 }
 
 init();
+
+/* 移动端抽屉导航（≤820px）。
+ * 只在窄屏有意义：宽屏时按钮为 display:none，移动样式表也不加载，
+ * 这里仅绑定监听，不参与桌面渲染，桌面行为不变。 */
+(function () {
+  const btn = document.getElementById('nav-toggle');
+  if (!btn) return;
+  const mask = document.getElementById('nav-mask');
+  const nav = document.getElementById('nav');
+  const isOpen = () => document.body.classList.contains('nav-open');
+  const close = () => {
+    document.body.classList.remove('nav-open');
+    btn.setAttribute('aria-expanded', 'false');
+  };
+  const open = () => {
+    document.body.classList.add('nav-open');
+    btn.setAttribute('aria-expanded', 'true');
+  };
+  btn.addEventListener('click', () => (isOpen() ? close() : open()));
+  if (mask) mask.addEventListener('click', close);
+  // 给底部页签的“更多”用：复用同一套开合逻辑，不另写一份
+  window.__aiNav = { open, close };
+  // 点页签后收起，页签容器在 renderNav 时整体重绘，故监听挂在容器上
+  if (nav) nav.addEventListener('click', (e) => { if (e.target.closest('[data-nav]')) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && isOpen()) close(); });
+  window.addEventListener('resize', () => { if (window.innerWidth > 820 && isOpen()) close(); });
+})();
+

@@ -1,0 +1,296 @@
+/* 移动端布局 v2
+ * 由 index.html 通过 <link media="(max-width: 820px)"> 加载：
+ * 桌面浏览器不匹配该媒体查询，本文件规则完全不生效，styles.css 保持零修改。
+ * 断点对齐 styles.css 既有的 820px（该断点下 .shell 已塌成单列），避免 641-820 出现半吊子态。
+ * 颜色全走既有 token，浅/深主题自动跟随。
+ *
+ * 1-5  抽屉导航、顶栏、卡片密度、弹窗、触控尺寸（v1）
+ * 6    底部页签（a2）
+ * 7-9  规则 / 任务 / 调研 面板化（a3）
+ * 10   561-820 的中间态：还放得下三列就别硬堆
+ */
+
+/* ── 1. 抽屉导航 ───────────────────────────────────────────── */
+.nav-toggle { display: inline-flex !important; }
+
+.side {
+  position: fixed;
+  top: 0; left: 0; right: auto; bottom: auto;
+  width: min(86vw, 300px);
+  height: 100dvh;
+  min-height: 0;
+  z-index: 80;
+  transform: translateX(-104%);
+  transition: transform .22s ease;
+  box-shadow: var(--shadow-lg);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: calc(18px + env(safe-area-inset-bottom));
+}
+body.nav-open .side { transform: none; }
+
+.nav-mask {
+  position: fixed; inset: 0;
+  background: rgba(9, 9, 11, .45);
+  z-index: 70;
+  opacity: 0; pointer-events: none;
+  transition: opacity .2s ease;
+}
+body.nav-open .nav-mask { opacity: 1; pointer-events: auto; }
+body.nav-open { overflow: hidden; }
+
+.nav-item { min-height: 44px; font-size: 13.5px; }
+.side-brand { padding: 14px 10px 12px; }
+.side-foot { margin-top: auto; padding-top: 14px; }
+
+/* ── 2. 顶栏与主区 ─────────────────────────────────────────── */
+.topbar { height: 52px; padding: 0 12px; gap: 8px; }
+.top-user { display: none; }
+.crumb {
+  font-size: 13px; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.icon-btn { width: 38px; height: 38px; flex: 0 0 auto; }
+/* 主区底部同时让出底部页签的高度（52 内容 + 安全区），否则最后一张卡会被压住 */
+.main { padding: 14px 14px calc(76px + env(safe-area-inset-bottom)); }
+
+/* 栅格一律给出 minmax(0,1fr)：1fr 的最小尺寸是 min-content，
+ * 卡片里的长文本会把整列撑破，这是窄屏横向溢出的根因。 */
+.shell,
+.gate-split,
+.asset-layout,
+.flow-board,
+.ov-v2 .grid-a,
+.ov-v2 .grid-b { grid-template-columns: minmax(0, 1fr); }
+.model-list { grid-template-columns: minmax(0, 1fr); }
+.form-grid { grid-template-columns: minmax(0, 1fr); }
+.stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+body { overflow-x: hidden; }
+
+/* ── 3. 卡片与列表密度 ─────────────────────────────────────── */
+.card { padding: 14px; }
+.card-head { flex-wrap: wrap; gap: 4px 10px; }
+.card-head .hint { flex: 1 1 100%; }
+.model-card { padding: 12px 14px; }
+.mc-head { gap: 6px; }
+
+/* 规则清单：名称独占一行，计量与状态落到第二行 */
+.gr-row { flex-wrap: wrap; gap: 6px 10px; align-items: flex-start; }
+.gr-main { flex: 1 1 100%; }
+.gr-meter { flex: 1 1 auto; }
+.gr-bar { width: 64px; }
+.gr-val { min-width: 0; text-align: left; }
+.gr-name { font-size: 13px; }
+.gr-sub { font-size: 11.5px; }
+
+/* 额度分配行：标签独占一行 */
+.alloc-row { grid-template-columns: minmax(0, 1fr) 70px; gap: 2px 8px; }
+.alloc-row > *:first-child { grid-column: 1 / -1; }
+
+/* 模型参数：两列改一列，避免右侧数值被挤压截断 */
+.model-params { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.model-params > div { justify-content: space-between; }
+.model-params > div:nth-child(n+5) { grid-column: auto; }
+.model-params > div:nth-child(n+5) b { max-width: 64%; }
+.model-actions { gap: 8px; }
+
+/* ── 4. 弹窗：避让软键盘 ───────────────────────────────────── */
+.modal { padding: 10px; }
+.modal-card {
+  width: 100%;
+  max-height: calc(100dvh - 20px);
+  display: flex; flex-direction: column;
+}
+.modal-head { padding: 12px 16px; }
+.modal-body { padding: 14px 16px 18px; max-height: none; overflow-y: auto; }
+.modal-actions { flex-wrap: wrap; margin-top: 14px; }
+.modal-actions .btn { flex: 1 1 140px; justify-content: center; }
+
+.drawer-panel { width: 100%; max-width: 100%; }
+/* 二级页面占满屏后，底部页签压在它上面：给正文让出同样的高度，否则最后一段被压住 */
+.drawer-body { padding-bottom: calc(78px + env(safe-area-inset-bottom)); }
+
+/* ── 5. 触控尺寸 ───────────────────────────────────────────── */
+.btn,
+.new-project,
+.etab,
+.gn-tab,
+.nav-item { min-height: 40px; }
+.modal-x { width: 36px; height: 36px; font-size: 22px; }
+input, select, textarea { font-size: 16px; }  /* 低于 16px 时 iOS 会自动放大页面 */
+
+/* 流程提示条原在底部 28px，会被页签压住 */
+.flow-toast { bottom: calc(76px + env(safe-area-inset-bottom)); }
+
+/* ── 6. a2 · 底部页签 ──────────────────────────────────────────
+ * 四个日常入口常驻底部，“更多”开抽屉看完整导航。
+ * index.html 里内联 display:none 保证桌面绝不出现，这里用 !important 放开。
+ * z-index 65：压住二级抽屉（.drawer 60）与它的遮罩，进专家详情也一直可用；
+ * 导航抽屉（遮罩 70 / 侧栏 80）与表单弹窗（70）仍在它之上——那两类会整屏接管，
+ * 页签留着要么被切成半截，要么被压在未提交的表单输入上面。
+ * 页签条只在导航抽屉打开时整体下移，避免右端露出半截。 */
+.tabbar {
+  display: flex !important;
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  z-index: 65;
+  gap: 2px;
+  padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+  background: var(--card);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -6px 18px rgba(24, 24, 27, .06);
+}
+
+.tab-item {
+  flex: 1 1 0; min-width: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 3px; min-height: 48px; padding: 4px 2px;
+  border: 0; background: transparent; color: var(--muted-fg);
+  border-radius: var(--radius-sm); position: relative;
+  font-size: 10.5px; font-weight: 500; line-height: 1;
+  transition: color .15s, background .15s;
+}
+.tab-item:active { background: var(--hover); }
+.tab-item .ti-ico { position: relative; font-size: 17px; line-height: 1; }
+.tab-item .ti-label {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tab-item.on { color: var(--accent); font-weight: 600; }
+/* 抽屉打开时把页签整体移出视野：否则左侧 300px 的抽屉只挡住它一部分，右端会露出半截 */
+body.nav-open .tabbar { transform: translateY(110%); }
+.tabbar { transition: transform .2s ease; }
+/* 选中态：图标上方一道 18px 的短线，比整块底色省空间也更清楚 */
+.tab-item.on::before {
+  content: ''; position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  width: 18px; height: 2px; border-radius: 2px; background: var(--accent);
+}
+.tab-item .ti-count {
+  position: absolute; top: -5px; left: calc(50% + 5px);
+  min-width: 15px; height: 15px; padding: 0 4px;
+  font-size: 9.5px; font-style: normal; font-weight: 600; line-height: 15px; text-align: center;
+  border-radius: 999px; background: var(--secondary); color: var(--muted-fg);
+  border: 1px solid var(--card);
+}
+.tab-item .ti-count.alert { background: var(--warning-bg); color: var(--warning); }
+.tab-item .ti-dot {
+  position: absolute; top: -3px; right: -7px;
+  width: 6px; height: 6px; border-radius: 50%; background: var(--danger);
+}
+
+/* ── 7. a3 · 规则页：专家改横向选择条，规则行改两段面板 ───────── */
+/* 左栏在窄屏没有“侧边”可言：压成顶部一条可横滑的专家 chip 条，滚动时贴住顶栏 */
+.gate-nav {
+  position: sticky; top: 52px; z-index: 18;
+  min-height: 0; max-height: none; align-self: auto;
+  display: block;
+  box-shadow: 0 4px 12px rgba(24, 24, 27, .05);
+}
+/* 贴合顶栏后内容从卡片下沿滑过，给一条硬边避免“半截文字”错觉 */
+.gate-nav .gn-head {
+  padding: 8px 10px 6px; border-bottom: 0;
+  display: flex; align-items: center; gap: 8px;
+}
+.gate-nav .gn-title,
+.gate-nav .gn-foot { display: none; }   /* 人数由 chip 条本身体现，脚注在窄屏只是占地 */
+.gate-nav .gn-search { flex: 1 1 auto; min-width: 0; padding: 7px 10px; }
+.gate-nav .gn-filter { flex: 0 0 auto; margin-top: 0; }
+.gate-nav .gn-tab { min-height: 34px; padding: 0 11px; font-size: 11.5px; white-space: nowrap; }
+.gate-nav .gn-list {
+  display: flex; gap: 6px;
+  min-height: 0; padding: 2px 10px 10px;
+  overflow-x: auto; overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.gate-nav .gn-list::-webkit-scrollbar { display: none; }
+.gn-row {
+  flex: 0 0 auto; width: auto; margin-bottom: 0;
+  padding: 7px 11px; gap: 7px;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--card);
+}
+.gn-row.on { background: var(--accent-bg); border-color: var(--accent); }
+.gn-row .gn-id { display: none; }               /* 窄屏只留中文名，英文 id 在详情卡里 */
+.gn-row .gn-name { font-size: 12.5px; }
+
+.gate-hero .gh-top { gap: 6px 8px; margin-bottom: 10px; }
+.gate-hero .gh-hint { flex: 1 1 100%; margin-left: 0; }
+.gate-hero .gh-facts { gap: 6px 14px; }
+/* 全项目三项统计排成三格，标题与注释各占整行 */
+.gh-proj { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 6px; align-items: start; }
+.gh-proj-cap, .gh-proj-hint { grid-column: 1 / -1; }
+.gh-proj-hint { margin-left: 0; }
+.gh-proj > span:not(.gh-proj-cap):not(.gh-proj-hint) { display: flex; flex-direction: column; gap: 2px; font-size: 10.5px; }
+.gh-proj b { margin-left: 0; font-size: 15px; }
+
+/* 规则行：第一段说人话，第二段计量条 + 状态。两段式比三列挤压好读 */
+.gate-rules .gr-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center; gap: 8px 10px; padding: 11px 0;
+}
+.gate-rules .gr-main { grid-column: 1 / -1; }
+.gate-rules .gr-meter { grid-column: 1; }
+.gate-rules .gr-row > .tag { grid-column: 2; grid-row: 2; }
+.gate-rules .gr-bar { flex: 1 1 auto; width: auto; min-width: 70px; height: 6px; }
+.gate-rules .gr-name { font-size: 13px; line-height: 1.5; }
+.gate-rules .rule-foot .btn { flex: 1 1 100%; justify-content: center; min-height: 44px; }
+
+/* 规则编辑弹窗：四列（开关 / 说明 / 级别 / 阈值）放不进 375，改三段堆叠 */
+.ge-rule { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 6px 8px; padding: 10px 0; }
+.ge-rule-main { grid-column: 2; grid-row: 1; }
+.ge-toggle { grid-column: 1; grid-row: 1; align-self: start; margin-top: 2px; }
+.ge-select { grid-column: 1 / -1; grid-row: 2; justify-self: start; min-width: 92px; padding: 4px 6px; }
+.ge-rule .ge-input, .ge-rule .ge-fixed { grid-column: 1 / -1; grid-row: 3; text-align: left; }
+.ge-limit { grid-template-columns: minmax(0, 1fr) 104px; }
+
+/* ── 8. a3 · 任务页：状态色条 + 字段分开 + 按钮满宽 ───────────── */
+#tab-body > .card { padding: 13px 14px; }
+/* 状态色条画在卡片左沿，扫一眼就知道哪条卡住了（:has 不支持时退化为普通卡） */
+#tab-body > .card:has(.tag.ready) { box-shadow: inset 3px 0 0 var(--info), var(--shadow); }
+#tab-body > .card:has(.tag.warn) { box-shadow: inset 3px 0 0 var(--warning), var(--shadow); }
+#tab-body > .card:has(.tag.danger) { box-shadow: inset 3px 0 0 var(--danger), var(--shadow); }
+#tab-body > .card:has(.tag.done) { box-shadow: inset 3px 0 0 var(--success), var(--shadow); }
+#tab-body > .card .row { padding: 3px 0; border-bottom: 0; align-items: flex-start; gap: 8px; }
+#tab-body > .card .row:first-child { padding-top: 0; padding-bottom: 6px; }
+#tab-body > .card .row:first-child .grow { font-size: 13px; font-weight: 600; line-height: 1.45; word-break: break-word; }
+#tab-body > .card .row .muted { font-size: 11px; line-height: 1.6; word-break: break-word; }
+#tab-body > .card .row > .tag { flex: 0 0 auto; }
+#tab-body > .card .action { margin-top: 2px; }
+#tab-body > .card .action button {
+  flex: 1 1 auto; min-height: 42px; justify-content: center; font-size: 13px;
+}
+
+/* ── 9. a3 · 调研页：结论优先，编号退到脚注 ───────────────────── */
+.inv-card { padding: 13px 14px; }
+.inv-card .ic-top { align-items: flex-start; gap: 10px; }
+.inv-card .ic-top b { font-size: 14px; line-height: 1.4; min-width: 0; word-break: break-word; }
+.inv-card .inv-conclusion { font-size: 13.5px; line-height: 1.68; }
+.inv-card .inv-evidence { font-size: 11.5px; line-height: 1.65; }
+.inv-card .inv-evidence ul { padding-left: 16px; }
+.inv-card .inv-suggest { font-size: 12px; line-height: 1.65; }
+.inv-card .inv-note { line-height: 1.6; }
+/* 三段元信息改为两列网格，run_id 独占一行并截断，不再把前两项挤成竖排 */
+.inv-card .ic-meta { display: grid; grid-template-columns: auto auto; gap: 4px 12px; align-items: center; }
+.inv-card .ic-meta .ic-run {
+  grid-column: 1 / -1; margin-left: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* ── 10. 561–820 的中间态 ──────────────────────────────────────
+ * 平板宽度还放得下三列，强行两段堆叠反而把一行拉得很稀：
+ * 规则行恢复“说明 | 计量 | 状态”，全项目统计回到一行。 */
+@media (min-width: 561px) {
+  .gate-rules .gr-row {
+    display: flex; flex-wrap: nowrap; align-items: center; gap: 14px; padding: 9px 0;
+  }
+  .gate-rules .gr-main { flex: 1 1 auto; }
+  .gate-rules .gr-meter { flex: 0 0 auto; }
+  .gate-rules .gr-bar { flex: 0 0 auto; width: 96px; }
+  .gate-rules .gr-row > .tag { flex: 0 0 auto; }
+  .gh-proj { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+  .gh-proj-cap, .gh-proj-hint { grid-column: auto; }
+  .gh-proj-hint { margin-left: auto; }
+  .gh-proj > span:not(.gh-proj-cap):not(.gh-proj-hint) { display: inline-flex; flex-direction: row; gap: 3px; font-size: 11px; }
+  .gh-proj b { font-size: 13px; }
+}
