@@ -8,7 +8,10 @@ requesters:
     allowed_experts: [redteam, data-researcher, senior-dev, reviewer]
     allowed_projects: [investment-system]
     # 老调用方仍有不带岗位的请求，灰度期先不强求。
+    # 这是书面豁免，不是漏改：不清空老调用方就开开关，等于当天全网 400。
+    # 自检会列出这条豁免；豁免到期仍不带岗位，就把 require_position 改 true。
     require_position: false
+    position_gap: "存量调用方尚未带岗位，灰度期内保留绕过"
     budget_default:
       max_tokens: 4000
       timeout_s: 60
@@ -19,3 +22,15 @@ requesters:
     allowed_projects: [investment-system]
     # 新接入方一律走岗位卡：问法与放行规则留在本仓，不跟着前端代码走。
     require_position: true
+  - id: gzh-studio
+    api_key_env: GZH_STUDIO_API_KEY
+    # 八个 comics 员工按项目独立定义，不复用其他项目的专家。
+    allowed_experts: [topic-strategist, script-director, visual-director, content-reviewer, compliance-auditor, effect-analyst, growth-diagnostician, release-steward]
+    allowed_projects: [comics-studio]
+    # 部门、部长与在岗卡已分配（08-staffing/comics-studio 五张卡），
+    # 岗位卡也已在 07-assets/positions 开出四张，开关必须打开：
+    # 不开的话，不带岗位的调用照样能挑任意一个员工，部门分工等于白做。
+    require_position: true
+    budget_default:
+      max_tokens: 4000
+      timeout_s: 60

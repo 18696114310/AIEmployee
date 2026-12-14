@@ -51,6 +51,12 @@ const DEPT_TONE = {
   market: ['--warning-bg', '--warning'], product: ['--purple-bg', '--purple'],
   rd: ['--success-bg', '--success'],
 };
+// 各部门的固定部长：管人的人选不自由挑，建项目时一并接入，之后也只认这位。
+const DEPT_MINISTER = {
+  gm: 'reviewer', general: 'zong-he-bu', market: 'shi-chang-bo',
+  product: 'chan-ping-bo', rd: 'yan-fa-bu',
+};
+const MINISTER_IDS = Object.values(DEPT_MINISTER);
 const KIND_NAME = { expert: '专家', skill: '技能', memory: '记忆', sop: 'SOP', tool: 'tool' };
 const KIND_ICON = { expert: '◈', skill: '◐', memory: '▤', sop: '≡', tool: '⌘' };
 const STATUS_TEXT = { busy: '任务中', idle: '空闲', off: '休息' };
@@ -990,18 +996,21 @@ function staffDetailHtml(b) {
     return `<li class="dr-item"><span class="dr-id">${esc(x.id)}</span><span class="dr-via">${esc(scope)} · ${x.shared || 1} 人共用</span>${remove}</li>`;
   }).join('');
 
+  // 部长走「更换部长」流程、不在专家座位表里，所以只有专家才有「移出本部门」。
+  const seatOps = b.role === 'minister' ? '' : `<button class="btn danger" data-remove-seat="${esc(b.dept)}" data-remove-expert="${esc(b.id)}">移出本部门</button>`;
   const ops = `<div class="dr-ops">
       <button class="btn" data-edit="${esc(b.id)}">编辑资料</button>
       ${b.retired
         ? `<button class="btn" data-status="${esc(b.id)}" data-to="active">恢复上岗</button>`
         : `<button class="btn danger" data-status="${esc(b.id)}" data-to="retired">停用</button>`}
+      ${seatOps}
     </div>`;
 
   return `<div class="dr-top">
       <p class="dr-meta">${esc(b.id)} · ${esc(dutyLabel(b))} · ${esc(DEPT_NAME[b.dept] || b.dept)}</p>
       <span class="tag ${b.retired ? 'off' : b.status}">${b.retired ? '已停用' : (STATUS_TEXT[b.status] || b.status)}</span>
     </div>
-    ${b.model ? `<p class="dr-model">使用模型：<b>${esc(b.model)}</b></p>` : ''}
+    ${b.model === 'none' ? `<p class="dr-model">工作模式：<b>不使用模型 · 不接派单</b></p>` : (b.model ? `<p class="dr-model">使用模型：<b>${esc(b.model)}</b></p>` : '')}
     ${ops}
     <div class="dr-kpi">${kpi}</div>
     ${b.role === 'minister'
@@ -1208,6 +1217,19 @@ function bindStaffDrawer(b) {
     const row = staffRows.find((x) => x.id === b.id);
     if (row) showStaffDrawer(row); else hideStaffDrawer();
   }));
+  body.querySelectorAll('[data-remove-seat]').forEach((el) => el.addEventListener('click', async () => {
+    const dept = el.dataset.removeSeat;
+    if (!window.confirm(`把 ${b.name} 从「${DEPT_NAME[dept] || dept}」移除？只是不在本部门上岗，专家档案和资产都保留，之后可再安排。`)) return;
+    el.disabled = true;
+    const res = await send(
+      `/api/projects/${encodeURIComponent(projectId)}/depts/${encodeURIComponent(dept)}/experts/${encodeURIComponent(b.id)}`,
+      'DELETE'
+    );
+    el.disabled = false;
+    if (res.detail) { $('drawer-error').textContent = errText(res.detail); return; }
+    hideStaffDrawer();
+    await renderStaff();
+  }));
   body.querySelectorAll('[data-unbind]').forEach((el) => el.addEventListener('click', () => unbindAsset(b, el)));
   body.querySelectorAll('[data-pick]').forEach((el) => el.addEventListener('change', () => onPickAsset(b, el)));
 }
@@ -1269,14 +1291,14 @@ async function openExpertEdit(id) {
   showModal(`编辑 · ${d.name}`, `
     <div class="form-grid">
       <label>姓名<input id="ex-name" value="${esc(d.name)}"></label>
-      <label>使用模型<select id="ex-model"><option value="" ${d.model ? '' : 'selected'}>系统默认</option>${modelOpts}</select></label>
+      <label>使用模型<select id="ex-model"><option value="" ${d.model ? '' : 'selected'}>系统默认</option>${modelOpts}<option value="none" ${d.model === 'none' ? 'selected' : ''}>不使用模型（不接派单）</option></select></label>
     </div>
     <label class="field-top">能力标签（逗号分隔）<input id="ex-tags" value="${esc((d.expertise || []).join(', '))}"></label>
     <label class="field-top">职责（干什么）<textarea id="ex-duty" rows="3">${esc(sec['职责'] || '')}</textarea></label>
     <label class="field-top">边界（不干什么）<textarea id="ex-bound" rows="3">${esc(sec['边界'] || '')}</textarea></label>
     <label class="field-top">人格（怎么说话、怎么判断）<textarea id="ex-persona" rows="5">${esc(persona.body || '')}</textarea></label>
     <label class="check"><input type="checkbox" id="ex-always" ${persona.always_on ? 'checked' : ''}> 常驻注入（每次调用都带上）</label>
-    <p class="hint">保存后立刻影响下一次派单。输入/输出两段不在表单里，保持原样。</p>
+    <p class="hint">保存后立刻影响下一次派单。选「不使用模型」的人不接派单——会从流程台派单下拉里隐藏，派给他也会被后端拒绝。输入/输出两段不在表单里，保持原样。</p>
     <div class="modal-actions"><button id="ex-save" class="btn primary">保存</button><button data-close class="btn">取消</button></div>
     <div id="ex-result"></div>`);
   $('ex-save').addEventListener('click', async () => {
@@ -1304,17 +1326,20 @@ async function openSetMinister(dept) {
   const d = staffDeptData.find((x) => x.dept === dept);
   const taken = new Set([...(d?.experts || []).map((e) => e.id)]);
   const current = d?.minister?.id || '';
-  const pool = (all || []).filter((x) => x.id !== current);
+  // 部长是各部固定人选，下拉里只给这一位，不让改选别的专家。
+  const fixed = DEPT_MINISTER[dept];
+  const pool = fixed ? (all || []).filter((x) => x.id === fixed) : (all || []).filter((x) => x.id !== current);
   const opts = pool.map((x) => {
     const isExpert = taken.has(x.id);
-    return `<option value="${esc(x.id)}">${esc(x.name)}（${esc(x.id)}）${isExpert ? ' · 本部门专家，将自动卸下专家席' : ''}</option>`;
+    const same = x.id === current;
+    return `<option value="${esc(x.id)}" ${same ? 'selected' : ''}>${esc(x.name)}（${esc(x.id)}）${same ? ' · 现任' : ''}${isExpert ? ' · 本部门专家，将自动卸下专家席' : ''}</option>`;
   }).join('');
-  showModal(`更换部长 · ${DEPT_NAME[dept] || dept}`, `
-    <p class="hint">部长管人、不接具体任务。同一人不能既当部长又在本部门当专家；选中在岗专家会自动从专家列摘掉。</p>
+  showModal(`${current ? '更换部长' : '设置部长'} · ${DEPT_NAME[dept] || dept}`, `
+    <p class="hint">部长管人、不接具体任务。${fixed ? '本部门部长为固定人选，不另选他人。' : '同一人不能既当部长又在本部门当专家。'}</p>
     <label class="field-top">选择部长
       <select id="sm-expert">${opts || '<option value="">无可更换人选</option>'}</select>
     </label>
-    <div class="modal-actions"><button id="sm-save" class="btn primary" ${pool.length ? '' : 'disabled'}>确认更换</button><button data-close class="btn">取消</button></div>
+    <div class="modal-actions"><button id="sm-save" class="btn primary" ${pool.length ? '' : 'disabled'}>确认</button><button data-close class="btn">取消</button></div>
     <div id="sm-result"></div>`);
   $('sm-save').addEventListener('click', async () => {
     const expertId = $('sm-expert').value;
@@ -1330,11 +1355,15 @@ async function openSetMinister(dept) {
 
 async function openAddExpert(dept) {
   const all = await cachedApi('/api/experts');
-  const d = staffDeptData.find((x) => x.dept === dept);
-  const taken = new Set([...(d?.minister ? [d.minister.id] : []), ...(d?.experts || []).map((e) => e.id)]);
-  const pool = (all || []).filter((x) => !taken.has(x.id));
+  // 部长是管人的，不进做事的专家池；本项目所有部门已上岗的部长与专家也一并排除。
+  const onDuty = new Set(MINISTER_IDS);
+  (staffDeptData || []).forEach((sd) => {
+    if (sd.minister) onDuty.add(sd.minister.id);
+    (sd.experts || []).forEach((e) => onDuty.add(e.id));
+  });
+  const pool = (all || []).filter((x) => !onDuty.has(x.id));
   showModal(`添加专家 · ${DEPT_NAME[dept] || dept}`, `
-    <p class="hint">从已登记的专家里选一位加入本部门，上岗后归部长管理。</p>
+    <p class="hint">只列尚未上岗的做事专家：部长与本项目已在岗的人都不在选项里。</p>
     <label class="field-top">选择专家
       <select id="ae-expert">
         ${pool.length ? pool.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}（${esc(x.id)}）</option>`).join('') : '<option value="">无可添加专家</option>'}
@@ -1403,7 +1432,11 @@ async function renderStaff() {
     d.experts.forEach((e) => flat.push(e));
   });
   staffRows = flat;
-  staffDeptData = data;
+  // 部门骨架固定展示：没建在岗卡、没有在岗员工也要看得到部门，才能继续安排人。
+  const deptList = DEPT_KEYS.map((key) => data.find((x) => x.dept === key) || {
+    dept: key, status: '', minister: null, experts: [],
+  }).concat(data.filter((x) => !DEPT_KEYS.includes(x.dept)));
+  staffDeptData = deptList;
 
   $('tab-body').innerHTML = `<div class="staff-tools">
       <input id="sf-q" placeholder="搜索姓名 / id / 能力 / 资产" value="${esc(staffFilter.q)}">
@@ -1432,44 +1465,27 @@ async function renderStaff() {
     const shown = flat.filter(match);
     $('sf-count').textContent = `显示 ${shown.length} / 共 ${flat.length}`;
 
-    if (!shown.length) {
-      const active = [
-        staffFilter.q ? `关键词「${esc(staffFilter.q)}」` : '',
-        staffFilter.role !== 'all' ? `角色「${staffFilter.role === 'minister' ? '部长' : '专家'}」` : '',
-        staffFilter.status !== 'all' ? `状态「${esc(STATUS_TEXT[staffFilter.status] || staffFilter.status)}」` : '',
-      ].filter(Boolean).join(' + ');
-      $('staff-list').innerHTML = `<div class="empty-state"><p>没有符合条件的人</p><span>当前筛选：${active || '无'}</span><button id="sf-clear" class="btn">清除筛选</button></div>`;
-      $('sf-clear').addEventListener('click', () => {
-        staffFilter = { q: '', role: 'all', status: 'all', retired: false };
-        $('sf-q').value = '';
-        $('sf-role').value = 'all';
-        $('sf-status').value = 'all';
-        $('sf-retired').checked = false;
-        draw();
-      });
-      return;
-    }
-
-    const map = DEPT_KEYS.map((key, i) => {
-      const d = data.find((x) => x.dept === key);
-      const mins = d && d.minister ? 1 : 0;
-      const exps = d ? d.experts.filter((e) => !e.retired) : [];
+    const map = deptList.map((d) => {
+      const key = d.dept;
+      const mins = d.minister ? 1 : 0;
+      const exps = d.experts.filter((e) => !e.retired);
       const on = mins + exps.length;
-      const tone = DEPT_TONE[key];
+      const tone = DEPT_TONE[key] || ['--accent-bg', '--accent'];
       return `<div class="sm-card ${on ? '' : 'dim'}" style="--dept-bg:var(${tone[0]});--dept-fg:var(${tone[1]})">
-        <span class="sm-ico">${esc(DEPT_NAME[key].slice(0, 1))}</span>
-        <span class="sm-body"><b>${esc(DEPT_NAME[key])}</b><small>${on ? esc(DEPT_ROLE[key]) : '待配置'}</small></span>
+        <span class="sm-ico">${esc((DEPT_NAME[key] || key).slice(0, 1))}</span>
+        <span class="sm-body"><b>${esc(DEPT_NAME[key] || key)}</b><small>${on ? esc(DEPT_ROLE[key] || '') : '待配置'}</small></span>
         <span class="sm-num"><b>${on}</b><small>在岗</small></span>
       </div>`;
     }).join('');
 
+    const configured = deptList.filter((d) => d.minister || d.experts.some((e) => !e.retired)).length;
     $('staff-list').innerHTML = `<div class="staff-map">
-        <div class="sm-hd"><b>部门版图</b><span>${DEPT_KEYS.length} 个部门 · ${data.filter((d) => d.minister || d.experts.some((e) => !e.retired)).length} 个已配置在岗 · 下方按部门分区平铺全部明细</span></div>
+        <div class="sm-hd"><b>部门版图</b><span>${deptList.length} 个部门 · ${configured} 个已配置在岗 · 下方按部门分区平铺全部明细</span></div>
         <div class="sm-grid">${map}</div>
-      </div>` + data.map((d) => {
+      </div>` + deptList.map((d, di) => {
       const minister = d.minister && match(d.minister) ? ministerRow(d.minister) : '';
       const experts = d.experts.filter(match);
-      if (!minister && !experts.length) return '';
+      // 没有在岗人员也渲染部门：保留部门名与「设置部长」入口，否则空部门直接消失。
       const active = d.experts.filter((e) => !e.retired).length;
       const assets = (d.minister ? assetCounts(d.minister).total : 0)
         + d.experts.reduce((sum, e) => sum + assetCounts(e).total, 0);
@@ -1479,9 +1495,12 @@ async function renderStaff() {
       const avg = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
       // 部门职能标签：由本部门专家真实能力聚合，不编造
       const funcs = [...new Set(d.experts.flatMap((e) => e.expertise || []))].slice(0, 5);
-      const idx = String(DEPT_KEYS.indexOf(d.dept) + 1).padStart(2, '0');
+      const idx = String(di + 1).padStart(2, '0');
       const tone = DEPT_TONE[d.dept];
       const toneStyle = tone ? `style="--dept-bg:var(${tone[0]});--dept-fg:var(${tone[1]})"` : '';
+      const addBar = d.minister
+        ? `<div class="dept-add"><button class="btn tiny" data-set-minister="${esc(d.dept)}">更换部长</button><button class="btn tiny" data-add-expert="${esc(d.dept)}">+ 添加专家</button><span class="dept-add-hint">由 ${esc(d.minister.name)} 管理</span></div>`
+        : `<div class="dept-add"><button class="btn tiny" data-set-minister="${esc(d.dept)}">+ 设置部长</button><button class="btn tiny" data-add-expert="${esc(d.dept)}">+ 添加专家</button><span class="dept-add-hint">本部门尚未设部长</span></div>`;
       return `<div class="dept-block" ${toneStyle}>
           <div class="dept-head">
             <span class="dept-no">${idx}</span>
@@ -1498,7 +1517,7 @@ async function renderStaff() {
           <div class="dept-body">
             ${funcs.length ? `<div class="dept-funcs"><span class="df-l">部门职能</span>${funcs.map((t) => `<span class="df-chip">${esc(t)}</span>`).join('')}</div>` : ''}
             ${minister}
-            ${d.minister ? `<div class="dept-add"><button class="btn tiny" data-set-minister="${esc(d.dept)}">更换部长</button><button class="btn tiny" data-add-expert="${esc(d.dept)}">+ 添加专家</button><span class="dept-add-hint">由 ${esc(d.minister.name)} 管理</span></div>` : `<div class="dept-add"><button class="btn tiny" data-set-minister="${esc(d.dept)}">+ 设置部长</button><span class="dept-add-hint">本部门尚未设部长</span></div>`}
+            ${addBar}
             ${experts.length ? `<div class="mcards">${experts.map(expertCard).join('')}</div>` : ''}
           </div>
         </div>`;
@@ -1579,7 +1598,9 @@ async function renderFlows() {
 
 function renderFlowDetail(f) {
   const expertOpts = (sopsCache || []).flatMap((s) => s.steps).map((s) => s.expert);
-  const allExperts = [...new Set([...expertOpts, ...(catalogCache ? catalogCache.experts.map((e) => e.id) : [])])];
+  // 标了「不使用模型」的人不接派单：从派单下拉里隐藏，别让人选中后被后端拒。
+  const noModelIds = new Set((catalogCache ? catalogCache.experts : []).filter((e) => e.model === 'none').map((e) => e.id));
+  const allExperts = [...new Set([...expertOpts, ...(catalogCache ? catalogCache.experts.map((e) => e.id) : [])])].filter((id) => !noModelIds.has(id));
   const closed = f.status === 'done';
   const lastStep = f.steps.length ? Math.max(...f.steps.map((s) => s.step)) : 0;
   const closeEv = (f.events || []).find((e) => e.kind === 'close');
@@ -1944,17 +1965,24 @@ async function openAssetForm(kind) {
 
 function openNewProjectForm() {
   const cats = catalogCache;
-  const expertOptions = (selected) => cats.experts.map((e) => `<option value="${esc(e.id)}" ${selected === e.id ? 'selected' : ''}>${esc(e.name)}（${esc(e.id)}）</option>`).join('');
   const channelChecks = cats.channels.map((c) => `<label class="check"><input type="checkbox" value="${esc(c)}" ${c === 'web' ? 'checked' : ''}> ${esc(c)}</label>`).join('');
-  const deptRows = cats.departments.map((d) => `<div class="dept-form">
-    <div class="dept-form-title">${esc(DEPT_NAME[d] || d)} <span class="muted">${esc(d)}</span></div>
-    <label>部长（管人）<select data-minister="${d}"><option value="">—</option>${expertOptions('')}</select></label>
-    <label>专家（做事，逗号分隔 id）<input data-experts="${d}" placeholder="例如 redteam,senior-dev"></label>
-  </div>`).join('');
+  // 部长是各部的固定人选：建项目时直接接入，下拉里也只有他一位，不用手挑。
+  const deptRows = cats.departments.map((d) => {
+    const mid = DEPT_MINISTER[d];
+    const person = (cats.experts || []).find((e) => e.id === mid);
+    const ministerCell = mid && person
+      ? `<span class="dept-fixed-minister">${esc(person.name)}（${esc(mid)}）</span><input type="hidden" data-minister="${d}" value="${esc(mid)}">`
+      : `<select data-minister="${d}"><option value="">— 未指定 —</option>${(cats.experts || []).map((e) => `<option value="${esc(e.id)}">${esc(e.name)}（${esc(e.id)}）</option>`).join('')}</select>`;
+    return `<div class="dept-form">
+      <div class="dept-form-title">${esc(DEPT_NAME[d] || d)} <span class="muted">${esc(d)}</span></div>
+      <label>部长（管人）${ministerCell}</label>
+      <label>专家（做事，逗号分隔 id）<input data-experts="${d}" placeholder="例如 redteam,senior-dev"></label>
+    </div>`;
+  }).join('');
   showModal('接入新项目', `
     <div class="form-grid"><label>项目 ID<input id="np-id" placeholder="my-project"></label><label>项目名称<input id="np-name" placeholder="我的项目"></label></div>
     <div class="form-section">通道</div><div class="check-row">${channelChecks}</div>
-    <div class="form-section">部门编制（部长与专家不能同一人）</div>${deptRows}
+    <div class="form-section">部门编制（部长随部门默认接入，专家按需填写且不能与部长同一人）</div>${deptRows}
     <div class="modal-actions"><button id="np-preview" class="btn primary">预览草稿</button><button data-close class="btn">取消</button></div>
     <div id="np-result"></div>`);
   $('np-preview').addEventListener('click', async () => {

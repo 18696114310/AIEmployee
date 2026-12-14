@@ -1,0 +1,7 @@
+project: comics-studio
+dept: gm
+# 本部门只有视觉总监一人，部长由他兼任。若希望 gm 承担"总控裁决"，
+# 应把稿件复核员从市场部调过来当部长——那是人事调整，等 Owner 定。
+minister: visual-director
+status: active
+experts: []

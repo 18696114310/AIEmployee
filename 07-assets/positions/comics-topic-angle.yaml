@@ -1,0 +1,36 @@
+id: comics-topic-angle
+name: 选题角度
+project: comics-studio
+# 归属部门：结论要落到具体部门头上，不能只到项目这一层。
+dept: product
+# 与编排器 _angle_from_employee 同一步；stage 用点号，避免和页面上的中文阶段名混用。
+stage: topic.angle
+expert: topic-strategist
+
+# 只提议角度，不改选题结果；选题权重与筛选仍由本地规则算。
+authority: suggest
+budget:
+  max_tokens: 3000
+  timeout_s: 30
+
+# 拿不到角度就用本地模板角度，不为一个角度卡住整条流水线。
+degrade: pass
+
+# 置信度低于这条线只标注，不拦：选题阶段没有可回滚的副作用。
+review_below: 0.5
+
+question_template: |
+  候选选题与账号画像见 {payload.candidates} 与 {context.profile}。
+  只回答一件事：这一批里哪个选题最可能被读完并转发，为什么。
+  给出一个角度，不超过两句；不要改候选列表，不要提发布建议。
+
+verdict_rules:
+  # 只读岗位，一旦声称已经改了选题就是越界。
+  block:
+    all:
+      - { field: proposed_change.executed, op: eq, value: true }
+
+acceptance:
+  - 指名选了哪个候选，并给出理由
+  - 角度能落到"读者为什么点开"上，不是题材复述
+  - 不改候选列表，不给发布建议

@@ -24,6 +24,8 @@ from write_channel import write_guarded  # noqa: E402
 STAFFING_ROOT = REPO_ROOT / "08-staffing"
 EXPERTS_DIR = REPO_ROOT / "06-experts"
 DEPT_FILES = {"gm": "gm.yaml", "rd": "rd.yaml"}
+# 前端部门版图固定的五个部门，空部门首次配人时要能据此建一张空卡。
+DEPARTMENTS = ("gm", "general", "market", "product", "rd")
 
 
 class EditError(Exception):
@@ -39,8 +41,12 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _path(project_id: str, dept: str) -> Path:
-    """按 project + dept 找到排班卡；只接受项目目录内已存在的 yaml。"""
+def _path(project_id: str, dept: str, create: bool = False, requester: str = "web") -> Path:
+    """按 project + dept 找到排班卡。
+
+    create=True 时，标准部门还没有卡就建一张空卡——前端部门版图固定展示五个部门，
+    空部门首次配人不能因为没卡而被拒；建卡同样走写通道留审计。
+    """
     root = STAFFING_ROOT / project_id
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", project_id or ""):
         raise EditError("PROJECT_ID_INVALID", project_id)
@@ -50,6 +56,17 @@ def _path(project_id: str, dept: str) -> Path:
         spec = yaml.safe_load(card.read_text(encoding="utf-8")) or {}
         if str(spec.get("project")) == project_id and str(spec.get("dept", card.stem)) == dept:
             return card
+    if create and dept in DEPARTMENTS:
+        blank = (
+            f"project: {project_id}\n"
+            f"dept: {dept}\n"
+            "minister: \n"
+            "experts: []\n"
+            "status: active\n"
+        )
+        card = root / f"{dept}.yaml"
+        _write(card, blank, requester, "staffing.create", f"{project_id}/{dept}")
+        return card
     raise EditError("DEPT_NOT_FOUND", f"{project_id}/{dept}")
 
 
@@ -120,7 +137,7 @@ def set_minister(
     """
     expert_id = _check_expert(expert_id)
     _check_registered(expert_id)
-    card = _path(project_id, dept)
+    card = _path(project_id, dept, create=True, requester=requester)
     spec = _read(card)
     old = str(spec.get("minister") or "")
     experts = [str(x) for x in (spec.get("experts") or [])]
@@ -146,7 +163,7 @@ def set_minister(
 def add_expert(project_id: str, dept: str, expert_id: str, requester: str = "web") -> dict[str, Any]:
     """把一位已存在的专家加到部门座位上。重复添加直接返回现状，不重复写盘。"""
     expert_id = _check_expert(expert_id)
-    card = _path(project_id, dept)
+    card = _path(project_id, dept, create=True, requester=requester)
     spec = _read(card)
     experts = [str(x) for x in (spec.get("experts") or [])]
     minister = str(spec.get("minister") or "")

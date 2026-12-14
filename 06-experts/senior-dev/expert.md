@@ -1,14 +1,15 @@
 ---
 id: senior-dev
 kind: expert
-name: 高级开发
+name: 高级开发test
 version: 1.0.0
 expertise: [方案设计, 代码实现, 技术评审]
 used_by: [investment-system]
+model: ''
 source_of_truth: true
 ---
 
-# 高级开发
+# 高级开发test
 
 ## 职责
 把需求拆成可实现的方案，写代码并自检。对一个任务从设计到交付负责。

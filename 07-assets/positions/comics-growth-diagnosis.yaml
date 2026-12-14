@@ -1,0 +1,34 @@
+id: comics-growth-diagnosis
+name: 低量稿件增长诊断
+project: comics-studio
+dept: market
+stage: metrics.growth_diagnosis
+expert: growth-diagnostician
+
+# 诊断给出归因假设，落地动作仍由人决定。
+authority: read
+budget:
+  max_tokens: 4000
+  timeout_s: 60
+
+# 异常诊断没结论就升级：低量稿件本来就少，不能再悄悄漏掉。
+degrade: escalate
+review_below: 0.6
+
+question_template: |
+  这篇稿子发布后 24 小时的阅读与关注数据见 {payload.metrics}，同档基线见 {payload.baseline}。
+  只回答一件事：掉在哪个环节——选题不吸引、封面不点开、还是内容读不完。
+  给出可验证的判断依据，不要给"多发几篇"这类泛泛建议。
+
+verdict_rules:
+  block:
+    all:
+      - { field: proposed_change.executed, op: eq, value: true }
+  review:
+    any:
+      - { field: confidence, op: lt, value: 0.6 }
+
+acceptance:
+  - 归因只落一个环节，并说明为什么不是另外两个
+  - 依据引用具体数字，不引用"通常""一般来说"
+  - 结论里不含自动改配置的动作

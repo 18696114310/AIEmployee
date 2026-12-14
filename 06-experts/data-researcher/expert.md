@@ -5,6 +5,7 @@ name: 数据调研员
 version: 1.0.0
 expertise: []
 used_by: []
+status: retired
 source_of_truth: true
 ---
 

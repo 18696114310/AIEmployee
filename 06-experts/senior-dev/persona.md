@@ -1,5 +1,4 @@
 ---
-expert: senior-dev
 always_on: true
 ---
 

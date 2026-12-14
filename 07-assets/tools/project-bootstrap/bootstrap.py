@@ -87,7 +87,9 @@ def bootstrap_spec(
     ]
     for dept in spec.get("departments", []):
         experts = dept.get("experts") or []
-        if not experts:
+        minister = dept.get("minister", "")
+        # 部长随部门默认接入：只有部长、没有专家也要建卡，否则新建项目的部长落不了盘。
+        if not experts and not minister:
             continue
         drafts.append(
             {
@@ -96,7 +98,7 @@ def bootstrap_spec(
                     {
                         "project": project,
                         "dept": dept["id"],
-                        "minister": dept.get("minister", ""),
+                        "minister": minister,
                         "experts": experts,
                         "status": "active",
                     },

@@ -1,5 +1,4 @@
 ---
-expert: redteam
 always_on: true
 ---
 

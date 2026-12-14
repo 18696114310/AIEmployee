@@ -151,3 +151,25 @@ def test_close_flow_early(client):
     assert len(close_events) == 1
     assert close_events[0]["label"] == "结案"
     assert close_events[0]["operator"] == "Owner"
+
+
+def test_dispatch_rejects_no_model_expert(client, tmp_path, monkeypatch):
+    """标了「不使用模型」的专家不接派单：前端隐藏之外，后端也要挡。"""
+    experts = tmp_path / "experts"
+    nobody = experts / "nobody"
+    nobody.mkdir(parents=True)
+    (nobody / "expert.md").write_text(
+        "---\nid: nobody\nkind: expert\nname: 不接派单的人\nmodel: none\n---\n\n# 不接派单的人\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(gateway.flows, "EXPERTS_DIR", experts)
+
+    new_flow(client)
+    denied = client.post(
+        "/api/flows/flow-t1/dispatch", json={"step": 1, "expert": "nobody", "operator": "Owner"}
+    )
+    assert denied.status_code == 400
+    assert denied.json()["detail"]["code"] == "EXPERT_NO_MODEL"
+    # 被拒后步骤仍是 ready，没被误改成 done
+    flow = client.get("/api/flows/flow-t1").json()
+    assert next(s for s in flow["steps"] if s["step"] == 1)["status"] == "ready"

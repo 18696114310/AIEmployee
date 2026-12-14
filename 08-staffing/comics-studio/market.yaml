@@ -1,0 +1,6 @@
+project: comics-studio
+dept: market
+# 增长是这条线的主责，由增长诊断师坐部长位；复核与合规以专家身份在编。
+minister: growth-diagnostician
+status: active
+experts: [content-reviewer, compliance-auditor]

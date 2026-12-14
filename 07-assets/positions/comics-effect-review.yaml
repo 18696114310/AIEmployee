@@ -1,0 +1,34 @@
+id: comics-effect-review
+name: 每日效果复盘
+project: comics-studio
+dept: rd
+stage: metrics.effect_review
+expert: effect-analyst
+
+# 复盘只看不说做：参数改动走 TuningGate，不由这个岗位写。
+authority: read
+budget:
+  max_tokens: 3000
+  timeout_s: 30
+
+# 少一次复盘不影响出稿，放行并记 degraded。
+degrade: pass
+review_below: 0.5
+
+question_template: |
+  近 {payload.window_days} 天的分档基线与已发布稿件见 {payload.metrics} 与 {payload.baseline}。
+  只回答两件事：哪一档的内容明显跑输自己的基线；下一批该改什么，不该改什么。
+  不要提出直接改配置的建议，调参由 TuningGate 走授权。
+
+verdict_rules:
+  block:
+    all:
+      - { field: proposed_change.executed, op: eq, value: true }
+  review:
+    any:
+      - { field: confidence, op: lt, value: 0.5 }
+
+acceptance:
+  - 跑输的档位指名道姓，带样本量
+  - 建议不超过三条，且落在可调白名单内
+  - 不出现"直接上线"这类越过授权的说法

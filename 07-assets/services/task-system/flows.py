@@ -26,6 +26,7 @@ from write_channel import write_guarded  # noqa: E402
 REPO_ROOT = SERVICE_DIR.parents[2]
 SOP_DIR = REPO_ROOT / "07-assets" / "sop"
 REGISTRY_PATH = REPO_ROOT / "07-assets" / "registry" / "registry.yaml"
+EXPERTS_DIR = REPO_ROOT / "06-experts"
 
 
 def data_dir() -> Path:
@@ -310,6 +311,23 @@ def list_flows(project: str) -> list[dict[str, Any]]:
     return out
 
 
+def _expert_model(expert_id: str) -> str:
+    """专家卡 frontmatter 的 model；none 表示这人只占位、不接派单。"""
+    import yaml
+
+    card = EXPERTS_DIR / expert_id / "expert.md"
+    if not card.exists():
+        return ""
+    raw = card.read_text(encoding="utf-8")
+    if not raw.startswith("---"):
+        return ""
+    parts = raw.split("---", 2)
+    if len(parts) < 3:
+        return ""
+    front = yaml.safe_load(parts[1]) or {}
+    return str(front.get("model") or "").strip()
+
+
 def pending_dispatch(run_id: str, step: int, expert: str) -> tuple[dict[str, Any] | None, str]:
     """派单前置校验：步骤必须 ready，返回给网关要调模型的完整请求。
 
@@ -325,6 +343,10 @@ def pending_dispatch(run_id: str, step: int, expert: str) -> tuple[dict[str, Any
         return None, "STEP_UNKNOWN"
     if target["status"] != "ready":
         return None, "ALREADY_DISPATCHED" if target["status"] == "done" else "STEP_NOT_READY"
+    chosen = expert or target["expert"]
+    # 不接派单的人：前端下拉已隐藏，这里挡住手改请求或老页面的漏网之鱼。
+    if _expert_model(chosen) == "none":
+        return None, "EXPERT_NO_MODEL"
     upstream = None
     if target.get("input_from"):
         prev = next((s for s in flow["steps"] if s["step"] == target["input_from"]), None)
@@ -332,7 +354,7 @@ def pending_dispatch(run_id: str, step: int, expert: str) -> tuple[dict[str, Any
     context = {**flow["context"], "upstream": upstream}
     payload = {
         "run_id": f"{run_id}-s{step}",
-        "expert": expert or target["expert"],
+        "expert": chosen,
         "question": target["question"],
         "context": context,
     }

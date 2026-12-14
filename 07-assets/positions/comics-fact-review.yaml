@@ -1,0 +1,33 @@
+id: comics-fact-review
+name: 事实与连续性复核
+project: comics-studio
+dept: market
+stage: script.fact_review
+expert: content-reviewer
+
+# 复核只读：可以判定退稿，但不能自己改稿。
+authority: read
+budget:
+  max_tokens: 4000
+  timeout_s: 60
+
+# 复核没做成不能当通过：升级给人看，宁可晚一轮也不要带病出稿。
+degrade: escalate
+review_below: 0.6
+
+question_template: |
+  逐格检查脚本 {payload.script}：事实依据是否站得住、人物与设定是否前后一致。
+  只指出问题，不要改稿。每条问题给出格号与原文位置。
+
+verdict_rules:
+  block:
+    all:
+      - { field: proposed_change.executed, op: eq, value: true }
+  review:
+    any:
+      - { field: confidence, op: lt, value: 0.6 }
+
+acceptance:
+  - 每个问题都指到具体格号
+  - 不出现"建议重写全篇"这类无法执行的结论
+  - 结论与 proposed_change.verdict 一致

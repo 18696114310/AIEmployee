@@ -1,0 +1,7 @@
+project: comics-studio
+dept: general
+# 部长由本部门员工兼任，不从 AIEmployee 常设角色借人：借来的人不在发牌名单里，
+# 调一次就是 403，而且结论会落到别的项目头上。
+minister: release-steward
+status: active
+experts: []

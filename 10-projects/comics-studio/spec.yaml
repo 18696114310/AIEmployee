@@ -1,0 +1,23 @@
+project: comics-studio
+name: 公众号漫画生成平台
+# 八个员工的 id 见 07-assets/registry/registry.yaml，全部 used_by: [comics-studio]。
+# 部门只决定"结论落到哪个部门头上"，不决定能不能被调用；部长由本部门员工兼任，
+# 五张卡与 08-staffing/comics-studio/ 一一对应，改一边必须改另一边。
+departments:
+  - id: general
+    minister: release-steward
+    experts: []
+  - id: gm
+    minister: visual-director
+    experts: []
+  - id: market
+    minister: growth-diagnostician
+    experts: [content-reviewer, compliance-auditor]
+  - id: product
+    minister: topic-strategist
+    experts: []
+  - id: rd
+    minister: script-director
+    experts: [effect-analyst]
+channels: [openai-compatible-http]
+mcp_grants: []
