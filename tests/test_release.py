@@ -237,6 +237,9 @@ def test_image_mode_surfaces_remote_version_and_time(monkeypatch, tmp_path):
     # 仓库那份：点一次检查就刷新一次
     assert data["remote_version"] == "v2.5.0"
     assert data["remote_date"] == "2026-12-14 12:34"
+    # 原始 ISO 一并给出：前端要按访问者时区换算，光有被截断的 UTC 字符串换算不了
+    assert data["date_iso"] == "2026-12-12T03:00:00Z"
+    assert data["remote_date_iso"] == "2026-12-14T12:34:19Z"
 
 
 def test_build_time_never_borrows_remote(monkeypatch, tmp_path):

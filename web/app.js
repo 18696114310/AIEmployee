@@ -2220,15 +2220,25 @@ function saveSettings(patch) {
   return next;
 }
 
+/* 时间一律按访问者时区显示。镜像里的构建时间是 CI 写的 UTC，
+ * 直接照着念会跟本机时钟差一个时区，看着像镜像还是几个小时前的旧货。 */
+function localTime(iso, fallback = '') {
+  const t = iso ? new Date(iso) : null;
+  if (!t || Number.isNaN(t.getTime())) return fallback ? `${fallback}（UTC）` : '';
+  const sameDay = t.toDateString() === new Date().toDateString();
+  const hm = t.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
+  return sameDay ? hm : `${t.getMonth() + 1}/${t.getDate()} ${hm}`;
+}
+
 /* 版本对照：当前容器这份 vs 仓库里 latest 那份。
  * 只列 commit 是不够的——同一个提交重新构建，commit 一模一样，只有构建时间能看出差别。 */
 function versionDiff(v) {
   const row = (label, ver, commit, date) => `<div class="set-row"><span>${label}</span><b>${
     esc(ver || '未知版本')}${commit ? ` · ${esc(commit)}` : ''}${date ? ` · ${esc(date)}` : ''}</b></div>`;
   const remoteOk = v.remote_state === 'ok';
-  return `${row('当前运行', v.version, v.commit, v.date)}${
+  return `${row('当前运行', v.version, v.commit, localTime(v.date_iso, v.date))}${
     remoteOk
-      ? row('仓库 latest', v.remote_version, v.remote_commit, v.remote_date)
+      ? row('仓库 latest', v.remote_version, v.remote_commit, localTime(v.remote_date_iso, v.remote_date))
       : row('仓库 latest', '无法检查', '', '')
   }${remoteOk ? '' : `<div class="set-warn">${esc(v.remote_error || '连不上镜像仓库，先确认网络与 APP_REGISTRY_TOKEN')}</div>`}`;
 }
@@ -2248,11 +2258,11 @@ async function renderSettings() {
     ? [
         ['程序版本', v.version || '—'],
         ['镜像', v.remote || '未配置 APP_IMAGE'],
-        ['当前构建', `${v.commit || 'unknown'}${v.date ? ` · ${v.date}` : ''}`],
+        ['当前构建', `${v.commit || 'unknown'}${v.date || v.date_iso ? ` · ${localTime(v.date_iso, v.date)}` : ''}`],
         // 这一行是点「检查更新」唯一会变的地方：它说的是仓库里那份，不是容器里这份
         ['仓库最新', v.remote_state !== 'ok'
           ? `无法检查${v.remote_error ? `（${v.remote_error}）` : ''}`
-          : `${v.remote_version || '无版本标签'}${v.remote_commit ? ` · ${v.remote_commit}` : ''}${v.remote_date ? ` · ${v.remote_date}` : ''}`],
+          : `${v.remote_version || '无版本标签'}${v.remote_commit ? ` · ${v.remote_commit}` : ''}${v.remote_date || v.remote_date_iso ? ` · ${localTime(v.remote_date_iso, v.remote_date)}` : ''}`],
         ['当前通道', v.branch || '—'],
       ]
     : [
@@ -2272,14 +2282,9 @@ async function renderSettings() {
     : v.has_update ? '<span class="tag warn">有更新</span>' : '<span class="tag done">最新</span>';
 
   // 检查结果本身不会变，得让人看见「刚才确实问过仓库」——否则点了跟没点一样
-  const checkedText = (() => {
-    if (!v.checked_at) return '';
-    const t = new Date(v.checked_at);
-    if (Number.isNaN(t.getTime())) return '';
-    const sameDay = t.toDateString() === new Date().toDateString();
-    const hm = t.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
-    return ` <span class="muted">（${sameDay ? '' : `${t.getMonth() + 1}/${t.getDate()} `}${hm} 查询）</span>`;
-  })();
+  const checkedText = v.checked_at
+    ? ` <span class="muted">（${localTime(v.checked_at)} 查询）</span>`
+    : '';
 
   const dirtyHint = v.dirty
     ? `<div class="set-warn">本地有 <b>${esc(v.dirty)}</b> 处未提交改动，更新会先停在提交这一步，不会覆盖你的修改。${(v.dirty_files || []).length ? `<br><span class="muted">${v.dirty_files.map((f) => esc(f)).join('<br>')}</span>` : ''}</div>`

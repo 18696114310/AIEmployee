@@ -378,9 +378,13 @@ def _image_snapshot(force: bool) -> dict[str, Any]:
         "subject": remote.get("version", "") or "镜像构建",
         # 当前容器这份镜像的构建时间：来自镜像里的构建变量，检查更新当然改不动它
         "date": _short_time(build_time),
+        # 构建时间本质是 UTC（CI 写的是 Z），前端按访问者时区再换算一次；
+        # 只给 "2026-12-14 12:44" 这种没有时区的字符串，会跟本机时钟差 8 小时，看着像镜像过期
+        "date_iso": build_time,
         # 仓库里 latest 那份镜像的版本 / 构建时间：点「检查更新」才刷新
         "remote_version": remote.get("version", ""),
         "remote_date": _short_time(remote_created),
+        "remote_date_iso": remote_created,
         "update_reason": "commit" if commit_moved else ("rebuilt" if rebuilt else (
             "none" if remote.get("state") == "ok" else "unknown")),
         "branch": _env("APP_CHANNEL", "latest"),
