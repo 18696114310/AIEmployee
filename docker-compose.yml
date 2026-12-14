@@ -72,8 +72,7 @@ services:
   # web 只往 data 卷里写一个请求文件，真正碰 docker.sock 的只有这一个容器；
   # 它把 pull 和重建做完，再把结果写回 status.json 供页面轮询。
   # 代码在主镜像里（/app/ops/updater），不另建镜像，`docker compose pull` 照旧可用。
-  # 注意 UPDATE_SERVICES 只列 web 和 expert：这个容器把仓库挂在 /proj，
-  # 它自己那份配置里的 `.` 会解析成 /proj 而不是宿主机路径，所以它永远不重建自己。
+  # UPDATE_SERVICES 不列自己：重建到一半把自己干掉没有意义，下次 up 再顺带更新它。
   updater:
     image: *image
     container_name: aiemployee-updater
@@ -83,7 +82,10 @@ services:
     command: ["python3", "-u", "/app/ops/updater/updater.py"]
     environment:
       UPDATE_DIR: /data/update
-      COMPOSE_DIR: /proj
+      # 用和宿主机一样的绝对路径挂仓库：嵌套 compose 解析 ./web、env_file、override
+      # 时靠的就是项目目录，路径一错就会静默建出一个挂着空目录的 web
+      COMPOSE_DIR: ${PWD}
+      PWD: ${PWD}
       UPDATE_PROJECT: aiemployee
       UPDATE_SERVICES: "web expert"
       WEB_CONTAINER: aiemployee-web
@@ -104,7 +106,7 @@ services:
       - ${DOCKER_CLI:-/usr/bin/docker}:/usr/local/bin/docker:ro
       - ${DOCKER_CLI_PLUGINS:-/usr/libexec/docker/cli-plugins}:/usr/local/lib/docker/cli-plugins:ro
       # compose 文件与 .env 只读挂进来：改过 .env 也能一并生效
-      - .:/proj:ro
+      - ${PWD}:${PWD}:ro
       - data:/data
     # 镜像自带的 HEALTHCHECK 探的是 8000 端口，这里没有 web，关掉免得一直 unhealthy
     healthcheck:

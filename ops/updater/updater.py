@@ -151,8 +151,27 @@ def run(*args: str, timeout: int = 600, env: dict | None = None) -> tuple[int, s
     return proc.returncode, ((proc.stdout or "") + (proc.stderr or "")).strip()
 
 
+def compose_files() -> list[Path]:
+    """宿主机那份 compose 会自动带上 override，这里用 -f 指定就得自己补齐。
+
+    少带一个 override 的后果不是报错而是「静默建错容器」：web 少一个挂载、
+    expert 的探针探错端口。所以按 compose 自己的规则找一遍。
+    """
+    files = [COMPOSE_FILE]
+    for name in ("docker-compose.override.yml", "docker-compose.override.yaml"):
+        extra = COMPOSE_DIR / name
+        if extra.exists():
+            files.append(extra)
+            break
+    return files
+
+
 def compose(*args: str, timeout: int = 900, env: dict | None = None) -> tuple[int, str]:
-    return run("docker", "compose", "-f", str(COMPOSE_FILE), "-p", PROJECT, *args, timeout=timeout, env=env)
+    command = ["docker", "compose"]
+    for path in compose_files():
+        command += ["-f", str(path)]
+    command += ["-p", PROJECT, *args]
+    return run(*command, timeout=timeout, env=env)
 
 
 def image_name(container: str) -> str:

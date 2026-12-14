@@ -151,3 +151,24 @@ def test_handoff_across_the_shared_directory(sandbox, monkeypatch):
     taken = updater.take_request()
     assert taken["id"] == sent["id"]
     assert taken["by"] == "web-console"
+
+
+def test_compose_passes_override_file_too(sandbox, tmp_path, monkeypatch):
+    """宿主机那份 compose 会自动带 override，少带一个就是静默建错容器。"""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    monkeypatch.setattr(updater, "COMPOSE_DIR", proj)
+    monkeypatch.setattr(updater, "COMPOSE_FILE", proj / "docker-compose.yml")
+    assert updater.compose_files() == [proj / "docker-compose.yml"]
+
+    (proj / "docker-compose.override.yml").write_text("services: {}\n", encoding="utf-8")
+    assert [p.name for p in updater.compose_files()] == [
+        "docker-compose.yml", "docker-compose.override.yml",
+    ]
+
+    seen = []
+    monkeypatch.setattr(updater, "run", lambda *a, **k: (seen.append(a), (0, ""))[1])
+    updater.compose("up", "-d")
+    assert seen[0][:2] == ("docker", "compose")
+    assert seen[0].count("-f") == 2
