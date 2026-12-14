@@ -31,7 +31,8 @@ def test_list_models_has_chinese_names_and_params(client):
     default_id = body["default"]
     assert any(m["id"] == default_id and m["enabled"] for m in body["models"])
     names = {m["id"]: m["name"] for m in body["models"]}
-    assert names["mock"] == "离线演示模型"
+    assert names["local-qwen"] == "本地通义千问"
+    assert names["cloud-codebuddy"] == "CodeBuddy 网关"
     assert names["cloud-deepseek"] == "云端 DeepSeek"
     ds = next(m for m in body["models"] if m["id"] == "cloud-deepseek")
     assert ds["params"]["context_window"] == 64000
@@ -59,12 +60,13 @@ def test_set_default_and_toggle(client):
 
 
 def test_update_chinese_name_and_params(client):
-    r = client.patch("/api/models/mock", json={"name": "演示模型", "params": {"max_output": 999}})
+    # 参数是「按键合并」：只改 max_output，其余字段原样保留
+    r = client.patch("/api/models/local-qwen", json={"name": "内网千问", "params": {"max_output": 999}})
     assert r.status_code == 200
-    m = next(x for x in r.json()["models"] if x["id"] == "mock")
-    assert m["name"] == "演示模型"
+    m = next(x for x in r.json()["models"] if x["id"] == "local-qwen")
+    assert m["name"] == "内网千问"
     assert m["params"]["max_output"] == 999
-    assert m["params"]["context_window"] == 0
+    assert m["params"]["context_window"] == 32768
 
 
 def test_expert_card_reads_and_saves_model(client, tmp_path, monkeypatch):

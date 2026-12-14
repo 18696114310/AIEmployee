@@ -38,7 +38,9 @@ def _handler(revision: str = COMMIT, *, status: int = 200, manifest_digest: str 
         if "/manifests/" in url:
             if status != 200:
                 return httpx.Response(status)
-            if url.endswith("2" * 64):
+            # 按 digest 问的那一次才回单架构清单；按 tag 问的回索引。
+            # 不能用具体 digest 值判断，否则测试只在某一种架构上成立。
+            if "/manifests/sha256:" in url:
                 body = {
                     "mediaType": "application/vnd.oci.image.manifest.v1+json",
                     "config": {"digest": "sha256:" + "3" * 64},
