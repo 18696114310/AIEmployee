@@ -147,6 +147,16 @@ async def ensure_loaded(model: str) -> str:
     return "switched"
 
 
+async def adopt_loaded() -> None:
+    """代理重启后 Ollama 里的模型还在，得认领回来，否则空闲卸载永远不触发。"""
+    loaded = await ollama.names()
+    if not loaded:
+        return
+    for name in loaded[1:]:
+        await ollama.unload(name)
+    slot.current = loaded[0]
+
+
 async def sweep_once() -> None:
     """没人用又过了窗口，就把驻留模型放掉，把内存让回系统。"""
     if slot.busy or slot.lock.locked() or not slot.current:
@@ -178,6 +188,10 @@ async def sweeper() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    try:
+        await adopt_loaded()
+    except Exception:
+        pass  # 启动时 Ollama 没起来也别拦着服务，健康检查会报出来
     task = asyncio.create_task(sweeper())
     try:
         yield

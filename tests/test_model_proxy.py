@@ -142,6 +142,13 @@ def test_queue_full_rejects_instead_of_endless_wait(fake, monkeypatch):
     assert r.json()["error"]["code"] == "QUEUE_FULL"
 
 
+def test_restart_adopts_loaded_model(fake):
+    fake.loaded.extend(["text-a", "text-b"])
+    asyncio.run(proxy.adopt_loaded())
+    assert proxy.slot.current == "text-a"
+    assert fake.unloads == ["text-b"]  # 重启后也只留一个驻留模型
+
+
 def test_idle_model_is_unloaded(fake, monkeypatch):
     monkeypatch.setattr(proxy, "IDLE_UNLOAD_S", 1)
     proxy.slot.current = "text-b"
