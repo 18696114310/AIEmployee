@@ -17,6 +17,27 @@ models:
     model: qwen3:14b
     base_url_env: MODEL_BASE_URL
     api_key_env: MODEL_API_KEY
+
+- id: local-z-image-turbo
+  name: 本地 Z-Image Turbo（生图）
+  backend: ollama-image
+  enabled: false
+  description: Mac mini 上 Ollama 已拉取的 x/z-image-turbo（12.8GB，capabilities=image）。数据不出内网。实测当前 Ollama 0.40.19 的 /api/generate 与 CLI 都拒绝执行（image generation models are not currently supported），需换用支持生图的版本/xOllama 后再启用；文本专家服务的 chat/completions 网关不支持生图，别把它设成默认或分配给文本专家。
+  params:
+    context_window: 0
+    max_output: 0
+    tool_call: false
+    capability: image
+    default_size: 1024x1024
+    default_steps: 8
+    cost: 本地推理，0 元
+    strength: 写实出图、中英双语文字渲染、Apache-2.0 可商用
+    weakness: 只能出图，不支持对话与工具调用；当前服务未开放生图接口
+  route:
+    model: x/z-image-turbo:latest
+    base_url_env: MODEL_BASE_URL
+    api_key_env: MODEL_API_KEY
+
 - id: cloud-codebuddy
   name: CodeBuddy 网关
   backend: openai-compatible

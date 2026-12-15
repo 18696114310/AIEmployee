@@ -39,6 +39,21 @@ def test_list_models_has_chinese_names_and_params(client):
     assert ds["params"]["tool_call"] is True
 
 
+def test_mac_mini_image_model_registered(client):
+    """Mac mini 上已拉取的生图模型要登记进注册表，但不能被文本专家误用。
+
+    当前 Ollama 版本拒绝生图请求，网关也只支持 chat/completions，
+    所以默认停用；启用前不能当默认、不能分配给专家。
+    """
+    models = client.get("/api/models").json()["models"]
+    m = next(x for x in models if x["id"] == "local-z-image-turbo")
+    assert m["backend"] == "ollama-image"
+    assert m["params"]["capability"] == "image"
+    assert m["params"]["tool_call"] is False
+    assert m["enabled"] is False
+    assert client.post("/api/models/default", json={"model_id": m["id"]}).status_code == 400
+
+
 def test_no_credential_values_exposed(client):
     body = client.get("/api/models").json()
     raw = str(body)
