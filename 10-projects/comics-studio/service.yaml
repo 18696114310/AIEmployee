@@ -2,7 +2,7 @@ id: comics-studio
 name: 公众号漫画生成平台
 # 部门清单必须与 08-staffing/comics-studio/ 的在岗卡对齐：
 # 运行层有、这里没声明，读声明的人会以为项目没有部门；自检会直接 FAIL。
-# 部长由本部门员工兼任，不从常设角色或其他项目借人。
+# 部长由公司级固定常设岗担任（见 departments.yaml）；八个员工以专家身份在岗。
 departments: [general, gm, market, product, rd]
 channels: [openai-compatible-http]
 status: active

@@ -254,3 +254,56 @@ assets:
   project: comics-studio
   stage: metrics.growth_diagnosis
   verified_at: 2026-12-14
+- id: comics-script-review
+  name: 脚本审核
+  kind: position
+  version: 1.0.0
+  path: 07-assets/positions/comics-script-review.yaml
+  used_by:
+  - script-director
+  always_on: false
+  project: comics-studio
+  stage: script.director_review
+  verified_at: 2026-12-15
+- id: comics-visual-review
+  name: 画面一致性验收
+  kind: position
+  version: 1.0.0
+  path: 07-assets/positions/comics-visual-review.yaml
+  used_by:
+  - visual-director
+  always_on: false
+  project: comics-studio
+  stage: panels.visual_review
+  verified_at: 2026-12-15
+- id: comics-compliance-review
+  name: 合规复核
+  kind: position
+  version: 1.0.0
+  path: 07-assets/positions/comics-compliance-review.yaml
+  used_by:
+  - compliance-auditor
+  always_on: false
+  project: comics-studio
+  stage: draft.compliance_review
+  verified_at: 2026-12-15
+- id: comics-release-gate
+  name: 发布前把关
+  kind: position
+  version: 1.0.0
+  path: 07-assets/positions/comics-release-gate.yaml
+  used_by:
+  - release-steward
+  always_on: false
+  project: comics-studio
+  stage: publish.release_gate
+  verified_at: 2026-12-15
+- id: comics-monitor@1.0.0
+  name: 漫画任务监控
+  kind: sop
+  version: 1.0.0
+  path: 07-assets/sop/comics-monitor
+  used_by:
+  - comics-studio
+  always_on: false
+  verified_at: 2026-12-15

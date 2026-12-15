@@ -28,7 +28,7 @@ requesters:
     allowed_experts: [topic-strategist, script-director, visual-director, content-reviewer, compliance-auditor, effect-analyst, growth-diagnostician, release-steward]
     allowed_projects: [comics-studio]
     # 部门、部长与在岗卡已分配（08-staffing/comics-studio 五张卡），
-    # 岗位卡也已在 07-assets/positions 开出四张，开关必须打开：
+    # 岗位卡也已在 07-assets/positions 为八个员工各开一张，开关必须打开：
     # 不开的话，不带岗位的调用照样能挑任意一个员工，部门分工等于白做。
     require_position: true
     budget_default:

@@ -1,0 +1,36 @@
+id: comics-release-gate
+name: 发布前把关
+project: comics-studio
+# 归属部门：结论要落到具体部门头上。
+dept: general
+# 与编排器 _release_gate 同一步，在人工确认后、建草稿提交发布之前。
+stage: publish.release_gate
+expert: release-steward
+
+# 只把关：可以拦截，但不能自己执行发布或改存储。
+authority: read
+budget:
+  max_tokens: 2500
+  timeout_s: 30
+
+# 把关没做成不能当通过：升级人工。
+degrade: escalate
+review_below: 0.6
+
+question_template: |
+  发布前核对 {payload}：人工确认信号是否具备、同一 draftId 是否已有发布记录、
+  文章是否处于已通过状态。可以发布给 PASS；缺确认信号或状态不对给 REJECT 并说明原因。
+  只给放行或拦截结论，不执行发布。
+
+verdict_rules:
+  block:
+    all:
+      - { field: proposed_change.executed, op: eq, value: true }
+  review:
+    any:
+      - { field: confidence, op: lt, value: 0.6 }
+
+acceptance:
+  - 放行前核对确认信号与幂等记录
+  - 拦截时说清是确认信号缺失还是状态不对
+  - 结论与 proposed_change.verdict 一致

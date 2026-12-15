@@ -1,0 +1,37 @@
+id: comics-compliance-review
+name: 合规复核
+project: comics-studio
+# 归属部门：结论要落到具体部门头上。
+dept: market
+# 与编排器 _compliance_review 同一步，在机器审核闸门 PASS 之后、标记已通过之前。
+stage: draft.compliance_review
+expert: compliance-auditor
+
+# 只复核：不能自动放行，结论只作人工复核的输入。
+authority: read
+budget:
+  max_tokens: 4000
+  timeout_s: 60
+
+# 拿不准的一律升级人工。
+degrade: escalate
+review_below: 0.7
+
+question_template: |
+  复核草稿 {payload.draft} 的版权归属、广告法表述、敏感内容与品牌风险：
+  机器闸门结论见 {context.gate_checks}。通过给 PASS；
+  有风险给 REJECT 或 NEED_HUMAN，并说明位置与理由。
+  你不负责放行，只提供人工复核输入。
+
+verdict_rules:
+  block:
+    all:
+      - { field: proposed_change.executed, op: eq, value: true }
+  review:
+    any:
+      - { field: confidence, op: lt, value: 0.7 }
+
+acceptance:
+  - 每条风险都指到具体句子或词
+  - 拿不准时明确写 NEED_HUMAN，不硬给 PASS
+  - 结论与 proposed_change.verdict 一致

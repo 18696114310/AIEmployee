@@ -1,0 +1,36 @@
+id: comics-visual-review
+name: 画面一致性验收
+project: comics-studio
+# 归属部门：结论要落到具体部门头上。
+dept: gm
+# 与编排器 _visual_director_review 同一步，在全部格出图之后、合成之前。
+stage: panels.visual_review
+expert: visual-director
+
+# 只验收：可以点名重画哪些格，但不能自己改图或改存储。
+authority: read
+budget:
+  max_tokens: 3000
+  timeout_s: 60
+
+# 验收没做成不能当通过：升级人工，不放行合成。
+degrade: escalate
+review_below: 0.6
+
+question_template: |
+  核对脚本 {payload.script_id} 的分格出图记录 {payload.panels}：
+  是否每格都有图、角色长相与画风是否前后一致。
+  通过给 PASS；有问题只列出需要重画的 panelId，不要建议重跑整篇。
+
+verdict_rules:
+  block:
+    all:
+      - { field: proposed_change.executed, op: eq, value: true }
+  review:
+    any:
+      - { field: confidence, op: lt, value: 0.6 }
+
+acceptance:
+  - 需要重画时只给 panelId 列表，范围最小
+  - 缺图或角色不一致时绝不放行
+  - 结论与 proposed_change.verdict 一致

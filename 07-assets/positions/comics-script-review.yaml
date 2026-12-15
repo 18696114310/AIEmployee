@@ -1,0 +1,36 @@
+id: comics-script-review
+name: 脚本审核
+project: comics-studio
+# 归属部门：结论落到具体部门头上，不能只到项目这一层。
+dept: rd
+# 与编排器 _script_director_review 同一步，在脚本生成落库之后、事实核对之前。
+stage: script.director_review
+expert: script-director
+
+# 只审不改：可以驳回要求重生成，但不能自己改稿或改存储。
+authority: read
+budget:
+  max_tokens: 4000
+  timeout_s: 60
+
+# 审不成不能当通过：升级给人看，宁可晚一轮也不要带病进入绘制。
+degrade: escalate
+review_below: 0.6
+
+question_template: |
+  逐格审核脚本 {payload.script}：每格画面描述、对白或旁白、事实依据是否齐全，
+  依据能否落到素材来源。不合格就逐格指出缺什么格号，退回重生成；合格给 PASS。
+  只审核，不改稿。
+
+verdict_rules:
+  block:
+    all:
+      - { field: proposed_change.executed, op: eq, value: true }
+  review:
+    any:
+      - { field: confidence, op: lt, value: 0.6 }
+
+acceptance:
+  - 驳回时点明格号与缺什么，能直接据此重生成
+  - 每格依据是否可追溯都给出判断
+  - 结论与 proposed_change.verdict 一致
