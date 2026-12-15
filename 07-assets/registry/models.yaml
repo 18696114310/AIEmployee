@@ -15,7 +15,8 @@ models:
     weakness: 显存占用高，并发受限于显卡
   route:
     model: qwen3:14b
-    base_url_env: MODEL_BASE_URL
+    # 走 Mac mini / 宿主机上的模型代理：按需加载，不跟别的模型抢内存
+    base_url_env: MODEL_PROXY_BASE_URL
     api_key_env: MODEL_API_KEY
 
 - id: local-z-image-turbo
@@ -35,7 +36,7 @@ models:
     weakness: 只能出图，不支持对话与工具调用；当前服务未开放生图接口
   route:
     model: x/z-image-turbo:latest
-    base_url_env: MODEL_BASE_URL
+    base_url_env: MODEL_PROXY_BASE_URL
     api_key_env: MODEL_API_KEY
 
 - id: cloud-codebuddy

@@ -69,6 +69,33 @@ services:
     expose:
       - "8765"
 
+  # 模型资源代理：谁要用模型才把谁加载进显存/内存，单槽排队，空闲卸载。
+  # 它跟 web/expert 在同一个 compose 网络里，但只对 Ollama 发请求，
+  # 排队只有这一层——应用侧不要再排，否则两边各等一次，延迟算不清。
+  model-proxy:
+    image: *image
+    container_name: aiemployee-model-proxy
+    restart: unless-stopped
+    command:
+      [
+        "uvicorn", "model_proxy.proxy:app",
+        "--host", "0.0.0.0", "--port", "8001",
+        "--app-dir", "ops",
+      ]
+    environment:
+      # 容器到宿主机 Ollama 走 docker 网桥网关；换成远程端点改 .env 即可
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://172.17.0.1:11434}
+      MODEL_KEEP_ALIVE: ${MODEL_KEEP_ALIVE:-10m}
+      MODEL_IDLE_UNLOAD_S: ${MODEL_IDLE_UNLOAD_S:-300}
+      MODEL_MAX_WAITING: ${MODEL_MAX_WAITING:-2}
+    expose:
+      - "8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   # 更新执行者：容器换不掉自己的镜像，pull + up 只能由容器外的进程做。
   # web 只往 data 卷里写一个请求文件，真正碰 docker.sock 的只有这一个容器；
   # 它把 pull 和重建做完，再把结果写回 status.json 供页面轮询。
@@ -89,7 +116,7 @@ services:
       COMPOSE_DIR: ${PWD}
       PWD: ${PWD}
       UPDATE_PROJECT: aiemployee
-      UPDATE_SERVICES: "web expert"
+      UPDATE_SERVICES: "web expert model-proxy"
       WEB_CONTAINER: aiemployee-web
       UPDATE_HEALTH_TIMEOUT: "120"
       IMAGE_REF: ${AIEMPLOYEE_IMAGE:-ghcr.io/18696114310/aiemployee:latest}
