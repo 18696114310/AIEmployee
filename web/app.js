@@ -78,6 +78,37 @@ function errText(d) {
   if (d.error) return String(d.error);
   return '操作失败';
 }
+const VERDICT_TONE = { '通过': 'done', '不通过': 'danger', '需人工复核': 'warn', '依据不足': 'off' };
+function splitVerdict(text) {
+  const raw = String(text || '');
+  const m = raw.match(/^\s*(?:【结论】\s*)?(?:判定\s*[:：]\s*)?(通过|不通过|需人工复核|依据不足)\s*[：:，,。.\-—]?\s*/);
+  if (!m) return { verdict: '', body: raw };
+  return { verdict: m[1], body: raw.slice(m[0].length) || raw };
+}
+function evidenceLines(list) {
+  return (list || []).map((e) => String(e ?? '').replace(/^\s*\d+[.、)]\s*/, '').trim()).filter(Boolean);
+}
+const CTX_LABEL = {
+  article_id: '文章编号', generation_run_id: '生成版本', script_id: '脚本编号', draft_id: '草稿编号',
+  state: '当前状态', upstream: '上游结论', nav: '净值', baseline: '基线', metrics: '效果记录',
+  profile: '账号画像', candidates: '候选选题', payload: '任务载荷', gate_checks: '机器闸门结果',
+  recent_topics: '最近选题', tuning: '调优配置', window_days: '统计窗口天数',
+};
+function enrichEvidence(list, context) {
+  const ctx = context || {};
+  return evidenceLines(list).map((line) => {
+    const m = /^context\.([A-Za-z0-9_]+)\s*已提供$/.exec(line);
+    if (!m) return line;
+    const key = m[1];
+    const label = CTX_LABEL[key] || key;
+    if (!(key in ctx) || ctx[key] === null || ctx[key] === undefined || ctx[key] === '') {
+      return `${label}：上下文中没有记录具体内容`;
+    }
+    const val = ctx[key];
+    const text = (typeof val === 'object') ? JSON.stringify(val) : String(val);
+    return `${label}：${text.length > 100 ? text.slice(0, 97) + '…' : text}`;
+  });
+}
 const api = (url, options) => fetch(url, options).then((r) => r.json());
 // 只读接口轻量缓存：切 tab 时定义层数据（目录/SOP/资产/模型）不必每次重拉。
 // 只缓存纯 GET；任何写操作（post/send/fetch POST）都会整体清掉。
@@ -361,7 +392,7 @@ async function renderProject() {
   renderNav();
 
   const titles = {
-    overview: ['概览', '项目运行全貌 · token、调用、并发流程与在岗情况'],
+    overview: ['概览', '项目运行全貌 · 用量、调用、进行中的流程与在岗情况'],
     staff: ['在岗专家', '部长管人、专家做事 · 每人职责、技能与 KPI'],
     flows: ['流程台', '多流程并发 · 人编排，每一步由人派发与推进'],
     assets: ['资产库', '专家 / 技能 / 记忆 / SOP / tool 分层清单'],
@@ -392,6 +423,16 @@ async function renderTab() {
   await (map[currentTab] || renderOverview)();
 }
 
+function gotoPage(tab) {
+  if (!tab) return;
+  currentTab = tab;
+  try { history.replaceState(null, '', `#${tab}`); } catch (e) {}
+  if ($('drawer') && !$('drawer').hidden) hideStaffDrawer();
+  renderNav();
+  renderProject();
+  window.scrollTo(0, 0);
+}
+
 /* ---------- 概览（v2.1 视觉，数据全部真实；仅 .ov-v2 作用域） ---------- */
 async function renderOverview() {
   const pid = encodeURIComponent(projectId);
@@ -415,24 +456,24 @@ async function renderOverview() {
   const gc = gates.counts || {};
   const breaker = num(gc.breaker), soft = num(gc.soft), gateBlocked = num(gc.blocked);
 
-  // 焦点区：三类真实例外，从 tasks / gates 聚合
+  // 焦点区：三类真实例外，从 tasks / gates 聚合；点开后进入对应的二级页面
   const focus = [
-    ['待裁决任务 · major', `${reviewPending} 项 peer-review 等你裁决`, reviewPending, 'fi-rose'],
-    ['阻塞任务 · critical', `${blocked} 项任务被阻塞待处理`, blocked, 'fi-amber'],
-    ['规则拦截 / 熔断', `累计 ${gateBlocked} 次拦截 · ${breaker} 位熔断`, gateBlocked + breaker, 'fi-violet'],
-  ].map(([k, d, v, cls]) => `<div class="focus-item ${cls}"><span class="fi-body"><span class="fi-k">${k}</span><span class="fi-d">${esc(d)}</span></span><b class="fi-v num">${v}</b></div>`).join('');
+    ['待裁决任务', reviewPending ? `有 ${reviewPending} 项任务等待评审裁决` : '暂无待裁决任务', reviewPending, 'fi-rose', 'tasks'],
+    ['阻塞任务', blocked ? `有 ${blocked} 项任务被阻塞，需处理后才能继续` : '暂无阻塞任务', blocked, 'fi-amber', 'tasks'],
+    ['规则拦截与熔断', `累计拦截 ${gateBlocked} 次，当前 ${breaker} 位专家处于熔断状态`, gateBlocked + breaker, 'fi-violet', 'gates'],
+  ].map(([k, d, v, cls, go]) => `<div class="focus-item ${cls}" data-goto="${go}" title="点击查看详情"><span class="fi-body"><span class="fi-k">${k}</span><span class="fi-d">${esc(d)}</span></span><b class="fi-v num">${v}</b></div>`).join('');
   const focusCount = reviewPending + blocked + gateBlocked + breaker;
 
   // 6 张 KPI：只用真实可算指标；无数据源的显示「—」而非编造
   const kpiData = [
-    ['在岗专家', p.summary.staff, '位', '按在岗卡统计', 'c1', '♟'],
-    ['运行中任务', running, '个', 'flows 实时', 'c2', '⇄'],
-    ['Token 消耗', fmtNum(totalTokens), '', 'KPI 聚合', 'c4', '◈'],
-    ['待处理变数', reviewPending + blocked, '项', 'review + blocked', 'c7', '⚑'],
-    ['待复核任务', reviewPending, '项', '需你裁决', 'c3', '⛭'],
-    ['任务达成率', tasks.length ? pct(doneTasks, tasks.length) : '—', tasks.length ? '%' : '', '已完成 / 总任务', 'c6', '✓'],
+    ['在岗专家', p.summary.staff, '位', '按在岗卡统计', 'c1', '♟', 'staff'],
+    ['进行中流程', running, '条', '流程台实时统计', 'c2', '⇄', 'flows'],
+    ['模型用量', fmtNum(totalTokens), '', '按专家调用累计', 'c4', '◈', 'staff'],
+    ['待处理事项', reviewPending + blocked, '项', '待复核与阻塞合计', 'c7', '⚑', 'tasks'],
+    ['待复核任务', reviewPending, '项', '需你裁决', 'c3', '⛭', 'tasks'],
+    ['任务达成率', tasks.length ? pct(doneTasks, tasks.length) : '—', tasks.length ? '%' : '', '已完成 / 全部任务', 'c6', '✓', 'tasks'],
   ];
-  const kpis = kpiData.map(([lab, val, unit, foot, cls, icon], i) => `<div class="kpi"><div class="top"><span class="lab">${lab}</span><span class="ki ${cls}">${icon}</span></div>
+  const kpis = kpiData.map(([lab, val, unit, foot, cls, icon, go]) => `<div class="kpi" data-goto="${go}" title="点击查看详情"><div class="top"><span class="lab">${lab}</span><span class="ki ${cls}">${icon}</span></div>
     <div class="val num">${val}${unit ? `<small>${unit}</small>` : ''}</div><div class="foot">${foot}</div></div>`).join('');
 
   // 健康度：4 个真实可算维度，综合评分取均值
@@ -452,29 +493,44 @@ async function renderOverview() {
   // 变数结论：真实调研记录；无则空态
   const findings = investigations.slice(0, 3).map((r) => {
     const ok = r.status === 'ok';
-    return `<div class="finding"><span class="fm" style="background:${ok ? 'var(--success-bg)' : 'var(--warning-bg)'};color:${ok ? 'var(--success)' : 'var(--warning)'}">${ok ? '✓' : '!'}</span><div class="fb">
-      <div class="ft">${esc(r.expert || r.run_id)} <span class="sev ${ok ? 'minor' : 'major'}">${esc(r.status || '—')}</span></div>
+    const conf = r.confidence == null ? null : Math.round(Number(r.confidence) * 100);
+    const confCls = conf == null ? '' : conf >= 80 ? 'good' : conf >= 60 ? 'mid' : 'low';
+    const evCount = (r.evidence || []).length;
+    const action = r.proposed_change && r.proposed_change.action ? String(r.proposed_change.action) : '';
+    const at = String(r.created_at || '').slice(5, 16).replace('T', ' ');
+    return `<div class="finding" data-goto="investigations" title="请求编号 ${esc(r.run_id)}"><span class="fm" style="background:${ok ? 'var(--success-bg)' : 'var(--warning-bg)'};color:${ok ? 'var(--success)' : 'var(--warning)'}">${ok ? '✓' : '!'}</span><div class="fb">
+      <div class="ft">${esc(expertCnName(r.expert) || '未知专家')} <span class="sev ${ok ? 'minor' : 'major'}">${ok ? '正常' : '未成功'}</span></div>
       <p>${esc(r.conclusion || '（无结论）')}</p>
-      <div class="meta"><span>${esc(r.run_id)}</span><span>置信度 ${r.confidence == null ? '—' : Number(r.confidence).toFixed(2)}</span><span>${esc(String(r.created_at || '').slice(5, 16).replace('T', ' '))}</span></div></div></div>`;
-  }).join('') || '<p class="empty-line">暂无调研结论。自动化系统通过 POST /investigate 调用后会出现在这里。</p>';
+      ${action ? `<div class="meta"><span class="fa">建议动作：${esc(action)}</span></div>` : ''}
+      </div>
+      <div class="finding-side">
+        <span class="fs"><i>置信度</i><b class="${confCls}">${conf == null ? '—' : conf + '%'}</b></span>
+        <span class="fs"><i>核查要点</i><b>${evCount} 条</b></span>
+        <span class="fs fs-time"><i>时间</i><b>${esc(at)}</b></span>
+      </div></div>`;
+  }).join('') || '<p class="empty-line">暂无调研结论。业务系统调用专家服务后，结论会显示在这里。</p>';
 
   // 并发流程：真实 flows
   const lanes = flows.slice(0, 5).map((f) => {
     const done = f.status === 'done';
-    const step = num(f.current_step);
-    return `<div class="lane"><span class="lid">${esc(f.run_id)}</span><div class="lmain"><div class="lt"><b>${esc(f.title || f.sop_id || f.run_id)}</b><span class="num">${done ? '已结案' : `步骤 ${step}`}</span></div>
-      <div class="track"><i style="width:${done ? 100 : Math.max(12, step * 30)}%;background:${done ? 'var(--success)' : 'var(--warning)'}"></i></div></div><span class="lwho">${esc(f.operator || (done ? '完成' : '进行中'))}</span></div>`;
-  }).join('') || '<p class="empty-line">还没有流程。到「流程台」建一条。</p>';
+    const total = num(f.total_steps), finished = num(f.done_steps);
+    const width = total ? Math.round((finished / total) * 100) : (done ? 100 : 12);
+    const statusText = done
+      ? (total && finished === total ? '全部完成' : `已结案 · 完成 ${finished}/${total || '—'} 步`)
+      : `已完成 ${finished}/${total || '—'} 步`;
+    return `<div class="lane" data-goto="flows" title="流程编号 ${esc(f.run_id)}"><span class="lid">${esc(flowDisplayTitle(f))}</span><div class="lmain"><div class="lt"><b>${esc(flowContextSummary(f) || '点击查看流程')}</b><span class="num">${esc(statusText)}</span></div>
+      <div class="track"><i style="width:${width}%;background:${done ? 'var(--success)' : 'var(--warning)'}"></i></div></div><span class="lwho">${esc(f.operator === 'Owner' ? '负责人' : (f.operator || (done ? '已完成' : '进行中')))}</span></div>`;
+  }).join('') || '<p class="empty-line">还没有流程。到「流程台」新建一条。</p>';
 
   // Token 分配：真实 members，Top4 + 其余合并
   const sorted = [...members].sort((a, b) => num(b.kpi.tokens) - num(a.kpi.tokens));
   const top = sorted.slice(0, 4), rest = sorted.slice(4);
   const maxT = Math.max(num(top[0] && top[0].kpi.tokens), 1);
   const colors = ['var(--accent)', 'var(--info)', 'var(--purple)', 'var(--success)'];
-  let allocation = top.map((m, i) => `<div class="alloc-row"><span class="an">${esc(m.name)}</span><span class="abar"><i style="width:${Math.round(num(m.kpi.tokens) / maxT * 100)}%;background:${colors[i]}"></i></span><span class="av num">${fmtNum(m.kpi.tokens)}</span></div>`).join('');
+  let allocation = top.map((m, i) => `<div class="alloc-row" data-goto="staff"><span class="an">${esc(m.name)}</span><span class="abar"><i style="width:${Math.round(num(m.kpi.tokens) / maxT * 100)}%;background:${colors[i]}"></i></span><span class="av num">${fmtNum(m.kpi.tokens)}</span></div>`).join('');
   if (rest.length) {
     const restSum = rest.reduce((s, m) => s + num(m.kpi.tokens), 0);
-    allocation += `<div class="alloc-row"><span class="an">其余 ${rest.length} 位</span><span class="abar"><i style="width:${Math.round(restSum / maxT * 100)}%;background:var(--faint-fg)"></i></span><span class="av num">${fmtNum(restSum)}</span></div>`;
+    allocation += `<div class="alloc-row" data-goto="staff"><span class="an">其余 ${rest.length} 位</span><span class="abar"><i style="width:${Math.round(restSum / maxT * 100)}%;background:var(--faint-fg)"></i></span><span class="av num">${fmtNum(restSum)}</span></div>`;
   }
 
   $('tab-body').innerHTML = `
@@ -485,7 +541,7 @@ async function renderOverview() {
       </div>
       <div class="kpis">${kpis}</div>
       <div class="grid-a">
-        <div class="card"><div class="card-h"><h3>运行健康度</h3><span class="sub">4 项真实指标</span></div><div class="card-b">
+        <div class="card"><div class="card-h"><h3>运行健康度</h3><span class="sub">按四项可采集指标计算</span><a class="link" data-goto="gates">查看规则 →</a></div><div class="card-b">
           <div class="health"><div class="gauge"><svg width="118" height="118" viewBox="0 0 118 118">
             <circle cx="59" cy="59" r="48" fill="none" stroke="var(--secondary)" stroke-width="10"/>
             <circle cx="59" cy="59" r="48" fill="none" stroke="var(--info)" stroke-width="10" stroke-linecap="round"
@@ -493,13 +549,15 @@ async function renderOverview() {
             <div class="gv"><b>${score == null ? '—' : score}</b><span>综合评分</span></div></div>
             <div class="hlist">${dims}</div></div>
         </div></div>
-        <div class="card"><div class="card-h"><h3>最近变数与结论</h3><a class="link">查看全部 →</a></div><div class="card-b">${findings}</div></div>
+        <div class="card"><div class="card-h"><h3>最近变数与结论</h3><a class="link" data-goto="investigations">查看全部 →</a></div><div class="card-b">${findings}</div></div>
       </div>
       <div class="grid-b">
-        <div class="card"><div class="card-h"><h3>并发流程</h3><span class="sub">${running} 条在途</span></div><div class="card-b">${lanes}</div></div>
-        <div class="card"><div class="card-h"><h3>Token 分配</h3><span class="sub">按专家 · 累计 ${fmtNum(totalTokens)}</span></div><div class="card-b">${allocation || '<p class="empty-line">暂无数据</p>'}</div></div>
+        <div class="card"><div class="card-h"><h3>并发流程</h3><span class="sub">${running} 条进行中</span><a class="link" data-goto="flows">进入流程台 →</a></div><div class="card-b">${lanes}</div></div>
+        <div class="card"><div class="card-h"><h3>模型用量分布</h3><span class="sub">按专家统计 · 累计 ${fmtNum(totalTokens)}</span><a class="link" data-goto="staff">查看在岗 →</a></div><div class="card-b">${allocation || '<p class="empty-line">暂无数据</p>'}</div></div>
       </div>
     </div>`;
+
+  $('tab-body').querySelectorAll('[data-goto]').forEach((el) => el.addEventListener('click', () => gotoPage(el.dataset.goto)));
 }
 
 /* ---------- 规则与触发 ---------- */
@@ -1072,8 +1130,11 @@ function assetCounts(b) {
   return n;
 }
 
-function assetLine(n) {
-  return ASSET_KINDS.filter(([k]) => n[k] > 0).map(([k, label]) => `${label}${n[k]}`).join(' ');
+function assetChips(n, compact = false) {
+  const items = ASSET_KINDS.filter(([k]) => n[k] > 0).map(([k, label]) =>
+    `<span class="asset-chip ac-${k}"><i>${label}</i><b>${n[k]}</b></span>`);
+  if (!items.length) return '<span class="muted">未挂资产</span>';
+  return `<span class="asset-chips${compact ? ' compact' : ''}">${items.join('')}</span>`;
 }
 
 function dutyLabel(b) {
@@ -1092,7 +1153,7 @@ function ministerRow(b) {
     <div class="minist-duty">
       <p><b class="dl">职责</b>${esc(b.dutyText || '暂无工作内容描述')}</p>
       ${b.boundary ? `<p class="lim"><b class="dl">边界</b>${esc(b.boundary)}</p>` : ''}
-      <p class="lim"><b class="dl">资产</b>${esc(assetLine(n) || '未挂资产')}${b.model ? ` · 模型 ${esc(b.model)}` : ''}</p>
+      <p class="lim"><b class="dl">资产</b>${assetChips(n, true)}${b.model ? ` · 模型 ${esc(b.model)}` : ''}</p>
     </div>
     <div class="minist-kpi">
       <span><i>裁决</i><b>${flowDone}</b></span>
@@ -1121,7 +1182,7 @@ function expertCard(b) {
       <span><i>考核</i><b class="mc-score">${b.assessment && b.assessment.final != null ? Number(b.assessment.final).toFixed(0) : '—'}</b></span>
     </div>
     ${now}
-    <div class="mc-assets">${assetLine(n) || '未挂资产'}</div>
+    <div class="mc-assets">${assetChips(n)}</div>
   </button>`;
 }
 
@@ -1656,7 +1717,6 @@ async function renderStaff() {
       <select id="sf-status"><option value="all">全部状态</option><option value="busy" ${staffFilter.status === 'busy' ? 'selected' : ''}>任务中</option><option value="idle" ${staffFilter.status === 'idle' ? 'selected' : ''}>空闲</option><option value="off" ${staffFilter.status === 'off' ? 'selected' : ''}>休息</option></select>
       <label class="check"><input type="checkbox" id="sf-retired" ${staffFilter.retired ? 'checked' : ''}> 含已停用</label>
       <span class="st-count" id="sf-count"></span>
-      <button id="sf-new" class="btn">+ 新建专家</button>
     </div>
     <div id="staff-list"></div>`;
 
@@ -1683,18 +1743,15 @@ async function renderStaff() {
       const exps = d.experts.filter((e) => !e.retired);
       const on = mins + exps.length;
       const tone = deptTone(key, key_i);
-      return `<div class="sm-card ${on ? '' : 'dim'}" style="--dept-bg:var(${tone[0]});--dept-fg:var(${tone[1]})">
+      return `<button type="button" class="sm-card ${on ? '' : 'dim'}" data-dept-jump="${esc(key)}" title="点击跳到${esc(DEPT_NAME[key] || key)}" style="--dept-bg:var(${tone[0]});--dept-fg:var(${tone[1]})">
         <span class="sm-ico">${esc((DEPT_NAME[key] || key).slice(0, 1))}</span>
         <span class="sm-body"><b>${esc(DEPT_NAME[key] || key)}</b><small>${on ? esc(DEPT_ROLE[key] || '') : '待配置'}</small></span>
         <span class="sm-num"><b>${on}</b><small>在岗</small></span>
-      </div>`;
+      </button>`;
     }).join('');
 
     const configured = deptList.filter((d) => d.minister || d.experts.some((e) => !e.retired)).length;
-    $('staff-list').innerHTML = `<div class="staff-map">
-        <div class="sm-hd"><b>部门版图</b><span>${deptList.length} 个部门 · ${configured} 个已配置在岗 · 下方按部门分区平铺全部明细</span></div>
-        <div class="sm-grid">${map}</div>
-      </div>` + deptList.map((d, di) => {
+    const blocks = deptList.map((d, di) => {
       const minister = d.minister && match(d.minister) ? ministerRow(d.minister) : '';
       const experts = d.experts.filter(match);
       // 没有在岗人员也渲染部门：保留部门名与「设置部长」入口，否则空部门直接消失。
@@ -1713,7 +1770,7 @@ async function renderStaff() {
       const addBar = d.minister
         ? `<div class="dept-add"><button class="btn tiny" data-set-minister="${esc(d.dept)}">更换部长</button><button class="btn tiny" data-add-expert="${esc(d.dept)}">+ 添加专家</button><span class="dept-add-hint">由 ${esc(d.minister.name)} 管理</span></div>`
         : `<div class="dept-add"><button class="btn tiny" data-set-minister="${esc(d.dept)}">+ 设置部长</button><button class="btn tiny" data-add-expert="${esc(d.dept)}">+ 添加专家</button><span class="dept-add-hint">本部门尚未设部长</span></div>`;
-      return `<div class="dept-block" ${toneStyle}>
+      return `<div class="dept-block" data-dept-block="${esc(d.dept)}" ${toneStyle}>
           <div class="dept-head">
             <span class="dept-no">${idx}</span>
             <span class="dept-ico">${esc((DEPT_NAME[d.dept] || d.dept).slice(0, 1))}</span>
@@ -1735,6 +1792,14 @@ async function renderStaff() {
         </div>`;
     }).join('');
 
+    $('staff-list').innerHTML = `<div class="staff-board">
+      <div class="staff-map">
+        <div class="sm-hd"><b>部门版图</b><span>${deptList.length} 个部门 · ${configured} 个已配置在岗 · 下方按部门分区平铺全部明细</span></div>
+        <div class="sm-grid">${map}</div>
+      </div>
+      ${blocks}
+    </div>`;
+
     $('staff-list').querySelectorAll('[data-expert]').forEach((el) => el.addEventListener('click', () => {
       const b = flat.find((x) => x.id === el.dataset.expert && x.dept === el.dataset.dept);
       if (b) showStaffDrawer(b);
@@ -1742,6 +1807,15 @@ async function renderStaff() {
 
     $('staff-list').querySelectorAll('[data-add-expert]').forEach((el) => el.addEventListener('click', () => openAddExpert(el.dataset.addExpert)));
     $('staff-list').querySelectorAll('[data-set-minister]').forEach((el) => el.addEventListener('click', () => openSetMinister(el.dataset.setMinister)));
+    $('staff-list').querySelectorAll('[data-dept-jump]').forEach((el) => el.addEventListener('click', () => {
+      const target = $('staff-list').querySelector(`[data-dept-block="${CSS.escape(el.dataset.deptJump)}"]`);
+      if (!target) return;
+      const mapEl = $('staff-list').querySelector('.staff-map');
+      const topH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top-h')) || 56;
+      const offset = topH + (mapEl ? mapEl.getBoundingClientRect().height : 0) + 14;
+      const y = target.getBoundingClientRect().top + window.scrollY - offset;
+      window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+    }));
   };
 
   $('sf-q').addEventListener('input', (e) => {
@@ -1752,7 +1826,6 @@ async function renderStaff() {
   $('sf-role').addEventListener('change', (e) => { staffFilter.role = e.target.value; draw(); });
   $('sf-status').addEventListener('change', (e) => { staffFilter.status = e.target.value; draw(); });
   $('sf-retired').addEventListener('change', (e) => { staffFilter.retired = e.target.checked; draw(); });
-  $('sf-new').addEventListener('click', openNewExpert);
   if (!renderStaff._drawerBound) {
     $('drawer').querySelectorAll('[data-close-drawer]').forEach((el) => el.addEventListener('click', hideStaffDrawer));
     renderStaff._drawerBound = true;
@@ -1834,12 +1907,19 @@ function renderFlowDetail(f) {
     }
     let finding = '';
     if (s.finding) {
-      const ev = (s.finding.evidence || []).map((e) => `<li>${esc(e)}</li>`).join('');
+      const fv = splitVerdict(s.finding.conclusion);
+      const evs = enrichEvidence(s.finding.evidence, f.context);
+      const ev = evs.map((e) => `<li>${esc(e)}</li>`).join('');
+      const ch = s.finding.proposed_change || {};
+      const action = ch.action
+        ? `<div class="fb-section"><div class="fb-label">建议动作</div><div class="fb-action">${esc(String(ch.action))}${ch.executed ? ' <span class="tag danger">已执行</span>' : ''}</div></div>`
+        : '';
       finding = `<div class="finding-box">
         <div class="fb-title">结论单 · 请求编号 ${esc(s.run_id || `${f.run_id}-s${s.step}`)}</div>
-        结论：${esc(s.finding.conclusion || '')}<br>置信度：${esc(s.finding.confidence ?? '—')}
-        ${ev ? `<ul class="evidence">${ev}</ul>` : ''}
-        <div class="fb-meta">派给 ${esc(expertCnName(s.expert))}${s.definition_hash ? ` · 口径指纹 ${esc(s.definition_hash)}` : ''}${s.operator ? ` · ${esc(s.operator)}` : ''}${s.at ? ` · ${esc(s.at)}` : ''}</div>
+        <div class="fb-conclusion">${fv.verdict ? `<span class="tag ${VERDICT_TONE[fv.verdict] || ''} fb-verdict">${esc(fv.verdict)}</span>` : ''}<span class="fb-text">${esc(fv.body || '（无结论）')}</span></div>
+        ${ev ? `<div class="fb-section"><div class="fb-label">核查要点</div><ol class="evidence">${ev}</ol></div>` : ''}
+        ${action}
+        <div class="fb-meta">置信度 ${esc(s.finding.confidence ?? '—')}（依据充分度） · 派给 ${esc(expertCnName(s.expert))}${s.definition_hash ? ` · 口径指纹 ${esc(s.definition_hash)}` : ''}${s.operator ? ` · ${esc(s.operator)}` : ''}</div>
       </div>`;
     }
     const chosen = s.status === 'ready' ? chosenStepExpert(f, s) : s.expert;
@@ -1877,7 +1957,7 @@ function renderFlowDetail(f) {
   </div>`).join('');
   return `<div class="card">
     <div class="card-head"><h2>${esc(flowDisplayTitle(f))}</h2><span class="tag ${closed ? 'done' : 'ready'}">${closed ? '已结案' : '进行中'}</span></div>
-    <p class="card-sub">${esc([flowContextSummary(f), `流程编号 ${f.run_id}`, `模板 ${sopNameOf(f.sop_id)}`, `建流程 ${f.operator || '—'}`].filter(Boolean).join(' · '))}</p>${closeBanner}${steps}
+    <p class="card-sub">${esc([flowContextSummary(f), `模板 ${sopNameOf(f.sop_id)}`, `建流程 ${f.operator || '—'}`].filter(Boolean).join(' · '))}</p>${closeBanner}${steps}
     ${closed ? '' : `<div class="flow-actions flow-foot"><button class="flow-btn danger-outline" data-close-flow="1">提前结案</button><span class="hint">结束后剩余步骤不再执行</span></div>`}
   </div>
   <div class="card"><div class="card-head"><h2>操作留痕</h2><span class="hint">append-only</span></div>${events || '<p class="empty-line">暂无留痕</p>'}</div>`;
@@ -1968,25 +2048,64 @@ function bindFlowActions() {
   });
 }
 
-function openFlowForm() {
-  const sops = sopsCache || [];
-  const sopOpts = sops.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}（${esc(s.id)}）</option>`).join('');
-  const first = sops[0];
-  const ctxInputs = first ? first.steps.flatMap((s) => Array.from(s.question.matchAll(/\{(\w+)\}/g)).map((m) => m[1])) : [];
-  const ctxHtml = [...new Set(ctxInputs)].map((k) => `<label>${esc(k)}<input id="fc-${esc(k)}" placeholder="例如 ${k === 'nav' ? '1.05' : '值'}"></label>`).join('');
+async function openFlowForm() {
+  if (!sopsCache) sopsCache = await cachedApi('/api/sops');
+  if (!catalogCache) catalogCache = await cachedApi('/api/catalog');
+  if (!projectsCache.length) projectsCache = await cachedApi('/api/projects');
+  const projectIds = new Set((projectsCache || []).map((p) => p.id));
+  if (projectId) projectIds.add(projectId);
+  const expertProjects = {};
+  (catalogCache?.experts || []).forEach((e) => {
+    expertProjects[e.id] = new Set((e.used_by || []).filter((x) => projectIds.has(x)));
+  });
+  const ownedByCurrent = (s) => {
+    const owned = new Set();
+    (s.used_by || []).forEach((x) => {
+      if (projectIds.has(x)) owned.add(x);
+      else if (expertProjects[x]) expertProjects[x].forEach((p) => owned.add(p));
+    });
+    return owned.has(projectId);
+  };
+  const sops = (sopsCache || []).filter(ownedByCurrent);
+  if (!sops.length) {
+    showModal('新建流程', `<p class="empty-line">当前项目还没有可用的 SOP。先在「资产库」里为项目添加或归属一份 SOP。</p><div class="modal-actions"><button data-close class="btn">关闭</button></div>`);
+    return;
+  }
+  const ctxFor = (sopId) => {
+    const sop = sops.find((s) => s.id === sopId);
+    if (!sop) return [];
+    return [...new Set(sop.steps.flatMap((s) => Array.from(s.question.matchAll(/\{(\w+)\}/g)).map((m) => m[1])))];
+  };
+  const ctxHtml = (keys) => keys.length
+    ? keys.map((k) => `<label>${esc(k)}<input id="fc-${esc(k)}" placeholder="例如 ${k === 'nav' ? '1.05' : '值'}"></label>`).join('')
+    : '<p class="empty-line">这份 SOP 不需要额外参数</p>';
+  const sopOpts = sops.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+  const firstId = sops[0].id;
+  const autoRunId = (sopId) => {
+    const base = String(sopId).split('@')[0].toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+    const d = new Date();
+    const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
+    return `flow-${base}-${stamp}`;
+  };
   showModal('新建流程', `
-    <div class="form-grid"><label>流程 run_id<input id="fc-run" placeholder="例如 flow-a1"></label><label>SOP 菜单<select id="fc-sop">${sopOpts}</select></label></div>
-    <div class="form-section">初始 context（填问题模板里的变量）</div>
-    ${ctxHtml || '<p class="empty-line">这份 SOP 没有变量</p>'}
+    <label class="field-top">任务标题<input id="fc-title" placeholder="例如：需求修改成题材名词" required></label>
+    <label class="field-top">SOP 菜单<select id="fc-sop">${sopOpts}</select></label>
+    <div class="form-section">初始 context（仅填充该 SOP 问题里的变量）</div>
+    <div id="fc-ctx">${ctxHtml(ctxFor(firstId))}</div>
     <div class="modal-actions"><button id="fc-create" class="btn primary">建流程</button><button data-close class="btn">取消</button></div>
     <div id="fc-result"></div>`);
+  $('fc-sop').addEventListener('change', (e) => { $('fc-ctx').innerHTML = ctxHtml(ctxFor(e.target.value)); });
   $('fc-create').addEventListener('click', async () => {
-    const run_id = $('fc-run').value.trim();
     const sop_id = $('fc-sop').value;
-    if (!run_id) { $('fc-result').innerHTML = '<p class="danger-text">请填流程 run_id</p>'; return; }
+    const title = $('fc-title').value.trim();
+    if (!title) {
+      $('fc-result').innerHTML = '<p class="danger-text">请填写任务标题</p>';
+      return;
+    }
+    const run_id = autoRunId(sop_id);
     const context = {};
-    [...new Set(ctxInputs)].forEach((k) => { const el = $(`fc-${k}`); if (el && el.value.trim()) context[k] = el.value.trim(); });
-    const res = await post('/api/flows', { run_id, project: projectId, sop_id, context, operator: OPERATOR });
+    ctxFor(sop_id).forEach((k) => { const el = $(`fc-${k}`); if (el && el.value.trim()) context[k] = el.value.trim(); });
+    const res = await post('/api/flows', { run_id, project: projectId, sop_id, title, context, operator: OPERATOR });
     if (res.detail) { $('fc-result').innerHTML = `<p class="danger-text">建流程失败：${esc(errText(res.detail))}</p>`; return; }
     activeFlowId = run_id; hideModal(); await renderFlows();
   });
@@ -2087,9 +2206,15 @@ async function renderAssets() {
   }));
 }
 
+let modelFilter = 'on';
+
 async function renderModels() {
   const data = await cachedApi('/api/models');
-  const cards = (data.models || []).map((m) => {
+  const all = data.models || [];
+  const enabled = all.filter((m) => m.enabled);
+  const disabled = all.filter((m) => !m.enabled);
+  const shown = modelFilter === 'on' ? enabled : disabled;
+  const cards = shown.map((m) => {
     const p = m.params || {};
     const on = m.enabled;
     const isDefault = data.default === m.id;
@@ -2115,8 +2240,17 @@ async function renderModels() {
       </div>
     </div>`;
   }).join('');
+  const tabs = `<div class="tabs model-tabs">
+    <button data-mf="on" class="${modelFilter === 'on' ? 'on' : ''}">启用 ${enabled.length}</button>
+    <button data-mf="off" class="${modelFilter === 'off' ? 'on' : ''}">未启用 ${disabled.length}</button>
+  </div>`;
   $('tab-body').innerHTML = `<p class="hint" style="margin-bottom:14px">模型只登记配置与选型参数，凭证（base_url / api_key）只从环境变量读，不落盘、不回显。给专家分配在「在岗专家 → 编辑资料」里选。</p>
-    <div class="model-list">${cards}</div>`;
+    ${tabs}
+    <div class="model-list">${cards || `<p class="empty-line">${modelFilter === 'on' ? '还没有启用的模型' : '还没有停用的模型'}</p>`}</div>`;
+  $('tab-body').querySelectorAll('[data-mf]').forEach((b) => b.addEventListener('click', async () => {
+    modelFilter = b.dataset.mf;
+    await renderModels();
+  }));
   $('tab-body').querySelectorAll('[data-mdefault]').forEach((b) => b.addEventListener('click', async () => {
     const res = await send('/api/models/default', 'POST', { model_id: b.dataset.mdefault });
     if (res.detail) { alert(errText(res.detail)); return; }
@@ -2383,7 +2517,8 @@ async function renderInvestigations() {
   };
   const rows = data.map((r) => {
     const [ct, cc, cnote] = conf(r.confidence);
-    const ev = (r.evidence || []).map((x) => `<li>${esc(x)}</li>`).join('');
+    const fv = splitVerdict(r.conclusion);
+    const ev = evidenceLines(r.evidence).map((x) => `<li>${esc(x)}</li>`).join('');
     const ch = r.proposed_change || {};
     const suggest = ch.action ? `<div class="inv-suggest"><b>建议动作</b>${esc(ch.action)}${ch.executed ? '<span class="tag done">已执行</span>' : '<span class="tag off">未执行</span>'}</div>` : '';
     const failed = r.status !== 'ok';
@@ -2392,8 +2527,8 @@ async function renderInvestigations() {
         <b>${esc(expertName(r.expert))}</b>
         <span class="tag ${failed ? 'danger' : cc}">${failed ? '未成功' : '有结论'}</span>
       </div>
-      <p class="inv-conclusion">${esc(r.conclusion || (failed ? '这次调用没有产出结论。' : '（无结论）'))}</p>
-      <div class="inv-evidence"><b>依据</b>${ev ? `<ul>${ev}</ul>` : '<span class="muted">没有列出依据</span>'}</div>
+      <p class="inv-conclusion">${fv.verdict ? `<span class="tag ${VERDICT_TONE[fv.verdict] || ''} fb-verdict">${esc(fv.verdict)}</span>` : ''}${esc(fv.body || (failed ? '这次调用没有产出结论。' : '（无结论）'))}</p>
+      <div class="inv-evidence"><b>核查要点</b>${ev ? `<ol>${ev}</ol>` : '<span class="muted">没有列出依据</span>'}</div>
       ${suggest}
       <div class="inv-note">${esc(cnote)}</div>
       <div class="ic-meta"><span>置信度 ${ct}</span><span>${esc(String(r.created_at).replace('T', ' ').slice(0, 16))}</span><span class="ic-run" title="调用编号">${esc(r.run_id)}</span></div>
@@ -2516,16 +2651,39 @@ function versionDiff(v) {
   }${remoteOk ? '' : `<div class="set-warn">${esc(v.remote_error || '连不上镜像仓库，先确认网络与 APP_REGISTRY_TOKEN')}</div>`}`;
 }
 
+let settingsLoadSeq = 0;
+
 async function renderSettings() {
-  // 两种运行形态：容器里比镜像，本机比 git。字段一致，只有按钮与说明不同。
+  const seq = ++settingsLoadSeq;
+  const s = loadSettings();
+  const theme = s.theme || document.documentElement.getAttribute('data-theme') || 'light';
+  let mockState = { enabled: false, source: 'env' };
+  try { mockState = await api('/api/settings/mock'); } catch (e) {}
+  if (seq !== settingsLoadSeq || currentTab !== 'settings') return;
+  // 模型调用模式和常规偏好是本地数据，先完整画出来；版本检查较慢，单独显示刷新中。
+  paintSettingsBody({ loading: true }, mockState, s, theme);
   let v;
   try { v = await cachedApi('/api/system/version', 20000); } catch (e) {
     v = { mode: 'source', version: '—', commit: 'unknown', note: '读取失败：连不上服务', has_update: false, remote_state: 'error' };
   }
+  if (seq !== settingsLoadSeq || currentTab !== 'settings') return;
+  const freshPrefs = loadSettings();
+  paintSettingsBody(
+    v,
+    mockState,
+    freshPrefs,
+    freshPrefs.theme || document.documentElement.getAttribute('data-theme') || 'light',
+  );
+}
+
+function paintSettingsBody(v, mockState, s, theme) {
+  const loading = !v || !!v.loading;
+  if (loading) {
+    v = { mode: 'source', version: '—', commit: 'unknown', note: '',
+          has_update: false, remote_state: 'unknown', deploy: {} };
+  }
   const isImage = v.mode === 'image';
   const deploy = v.deploy || {};
-  const s = loadSettings();
-  const theme = s.theme || document.documentElement.getAttribute('data-theme') || 'light';
 
   const rows = isImage
     ? [
@@ -2593,18 +2751,32 @@ async function renderSettings() {
 
   $('tab-body').innerHTML = `
     <div class="card">
-      <div class="card-head"><h2>版本</h2>${stateTag}</div>
-      <p class="card-sub">${esc(v.note || '')}${checkedText}</p>
-      ${verRows}
-      ${dirtyHint}
-      ${downHint}
+      <div class="card-head"><h2>版本</h2>${loading ? '<span class="tag off">刷新中…</span>' : stateTag}</div>
+      ${loading ? `<p class="card-sub">正在读取当前版本与更新信息，请稍候；结果返回后会自动填入本页。</p>
+        <div class="set-row"><span>程序版本</span><b>—</b></div>
+        <div class="set-row"><span>仓库最新</span><b>检查中…</b></div>
+        <div class="set-actions"><button class="btn" disabled>检查更新</button></div>
+        <p class="set-foot">检查更新需要访问镜像仓库，网络较慢时可能需要几秒钟。</p>`
+      : `<p class="card-sub">${esc(v.note || '')}${checkedText}</p>
+        ${verRows}
+        ${dirtyHint}
+        ${downHint}
+        <div class="set-actions">
+          <button id="set-check" class="btn">检查更新</button>
+          ${updateBtn}
+        </div>
+        ${cmdBlock}
+        <p class="set-foot">${foot}</p>
+        <p id="set-msg" class="hint" style="margin-top:8px"></p>`}
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>模型调用模式</h2><span class="tag ${mockState.enabled ? 'warn' : 'done'}">${mockState.enabled ? '模拟模式：开启' : '模拟模式：关闭'}</span></div>
+      <p class="card-sub"><b>开启</b>：全部 AI 员工只返回模拟结论，不调用真实模型，用于功能联调与自动化测试。<br><b>关闭</b>：调用真实模型，需先配置模型地址与密钥，未配置时会报错。<br>切换后立即生效；选择保存在数据卷中，服务重启后保持。</p>
+      <div class="set-row"><span>当前生效来源</span><b>${mockState.source === 'setting' ? '设置页开关' : '环境变量 MODEL_BACKEND'}</b></div>
       <div class="set-actions">
-        <button id="set-check" class="btn">检查更新</button>
-        ${updateBtn}
+        <button id="set-mock-toggle" class="btn ${mockState.enabled ? 'primary' : ''}">${mockState.enabled ? '关闭模拟模式（改用真实模型）' : '开启模拟模式'}</button>
       </div>
-      ${cmdBlock}
-      <p class="set-foot">${foot}</p>
-      <p id="set-msg" class="hint" style="margin-top:8px"></p>
+      <p id="set-mock-msg" class="hint" style="margin-top:8px"></p>
     </div>
     <div class="card">
       <div class="card-head"><h2>常规</h2><span class="hint">只存在这台浏览器</span></div>
@@ -2628,7 +2800,8 @@ async function renderSettings() {
     projSel.appendChild(opt);
   });
 
-  $('set-check').addEventListener('click', async () => {
+  const checkBtn = $('set-check');
+  if (checkBtn) checkBtn.addEventListener('click', async () => {
     const btn = $('set-check');
     btn.disabled = true; btn.textContent = isImage ? '问仓库中…' : '检查中…';
     let fresh = null;
@@ -2693,6 +2866,21 @@ async function renderSettings() {
 
   const up = $('set-update');
   if (up) up.addEventListener('click', () => confirmUpdate(v));
+
+  const mockBtn = $('set-mock-toggle');
+  if (mockBtn) mockBtn.addEventListener('click', async () => {
+    const next = !mockState.enabled;
+    mockBtn.disabled = true;
+    const res = await post('/api/settings/mock', { enabled: next });
+    if (res.detail) {
+      const box = $('set-mock-msg');
+      if (box) box.textContent = `切换失败：${errText(res.detail)}`;
+      mockBtn.disabled = false;
+      return;
+    }
+    flowToast(next ? '已开启模拟模式：全部模型调用返回模拟结论' : '已关闭模拟模式：将按模型配置调用真实模型');
+    await renderSettings();
+  });
 
   $('set-save').addEventListener('click', () => {
     const patch = { theme: $('set-theme').value, project: projSel.value };

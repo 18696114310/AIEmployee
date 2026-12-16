@@ -63,7 +63,7 @@ def public_model(m: dict[str, Any]) -> dict[str, Any]:
         "description": m.get("description", ""),
         "params": m.get("params") or {},
         "credential_envs": [
-            k for k in ("base_url_env", "api_key_env") if route.get(k)
+            str(route[k]) for k in ("base_url_env", "api_key_env") if route.get(k)
         ],
     }
 

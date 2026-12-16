@@ -296,6 +296,7 @@ def create_flow(
     sop_id: str,
     context: dict[str, Any],
     operator: str,
+    title: str = "",
 ) -> dict[str, Any]:
     """建一条流程：第 1 步 ready，其余 waiting。不自动派单。"""
     init_db()
@@ -303,14 +304,23 @@ def create_flow(
     if sop is None:
         return {"status": "FAIL", "code": "SOP_NOT_FOUND", "message": sop_id}
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", run_id):
-        return {"status": "FAIL", "code": "RUN_ID_MISMATCH", "message": run_id}
+        return {
+            "status": "FAIL",
+            "code": "RUN_ID_MISMATCH",
+            "message": "流程编号只能包含英文、数字、短横线和下划线，且不能使用中文；中文标题请填在「流程名称」里",
+        }
+    display_title = str(title or "").strip() or sop["name"]
     now = _now()
     with sqlite3.connect(db_path(), timeout=10) as conn:
         conn.execute("BEGIN IMMEDIATE")
         exists = conn.execute("SELECT 1 FROM flow_runs WHERE run_id=?", (run_id,)).fetchone()
         if exists:
             conn.commit()
-            return {"status": "FAIL", "code": "RUN_ID_CONFLICT", "message": run_id}
+            return {
+                "status": "FAIL",
+                "code": "RUN_ID_CONFLICT",
+                "message": "这个流程编号已经被使用，请换一个编号或留空自动生成",
+            }
         conn.execute(
             """INSERT INTO flow_runs
                (run_id, project, sop_id, title, context_json, status, current_step, operator, created_at, updated_at)
@@ -319,7 +329,7 @@ def create_flow(
                 run_id,
                 project,
                 sop_id,
-                sop["name"],
+                display_title,
                 json.dumps(context, ensure_ascii=False),
                 "in_progress",
                 sop["steps"][0]["step"],

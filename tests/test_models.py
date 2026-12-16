@@ -39,6 +39,17 @@ def test_list_models_has_chinese_names_and_params(client):
     assert ds["params"]["tool_call"] is True
 
 
+def test_deepseek_test_model_registered(client):
+    body = client.get("/api/models").json()
+    assert body["default"] == "local-qwen"
+    m = next(x for x in body["models"] if x["id"] == "deepseek-test")
+    assert m["name"] == "DeepSeek 测试模型"
+    assert m["backend"] == "openai-compatible"
+    assert m["enabled"] is True
+    assert m["params"]["tool_call"] is True
+    assert set(m["credential_envs"]) == {"DEEPSEEK_BASE_URL", "DEEPSEEK_API_KEY"}
+
+
 def test_mac_mini_image_model_registered(client):
     """Mac mini 上已拉取的生图模型要登记进注册表，但不能被文本专家误用。
 
@@ -113,6 +124,9 @@ def test_resolve_falls_back_to_default(monkeypatch, tmp_path):
     model_file = tmp_path / "repo" / "07-assets" / "registry" / "models.yaml"
     model_file.parent.mkdir(parents=True)
     shutil.copy(ROOT / "07-assets/registry/models.yaml", model_file)
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("AIEMPLOYEE_DATA_DIR", str(data))
     # 没有部署开关时，卡片里的 backend 说了算（默认卡已切到本地千问）
     monkeypatch.delenv("MODEL_BACKEND", raising=False)
     cfg = mg._resolve(None)

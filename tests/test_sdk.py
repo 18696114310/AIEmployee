@@ -352,8 +352,8 @@ def test_e2e_attach_through_real_http(live):
     decision = client.attach("nav-anomaly-review", payload={"nav": "1.0213", "baseline": "1.0000"}).check()
     assert decision.verdict in ("pass", "review", "block")
     assert decision.finding.conclusion
-    # 服务端用岗位卡的模板渲染了问题，所以净值进了结论。
-    assert "1.0213" in decision.finding.conclusion
+    # 新版结论单不再复述问题原文，上下文里的具体数值出现在核查要点里。
+    assert "1.0213" in " ".join(decision.finding.evidence)
     assert decision.degraded is False
 
 

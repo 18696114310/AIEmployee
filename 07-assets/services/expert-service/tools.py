@@ -25,16 +25,22 @@ SUBMIT_FINDING_SCHEMA: dict[str, Any] = {
         "parameters": {
             "type": "object",
             "properties": {
-                "conclusion": {"type": "string", "description": "一句话结论"},
+                "conclusion": {
+                    "type": "string",
+                    "description": "一句话结论：先给明确判定（通过 / 不通过 / 需人工复核 / 依据不足），再用不超过两句说明核心理由",
+                },
                 "evidence": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "依据，指向具体数据点或材料",
+                    "description": "核查要点 2 至 4 条：写清已核对的具体事实或缺失的依据，不要只列字段名",
                 },
-                "confidence": {"type": "number", "description": "0 到 1 之间的置信度"},
+                "confidence": {
+                    "type": "number",
+                    "description": "0 到 1 之间，表示现有依据的充分度，不是通过概率",
+                },
                 "proposed_change": {
                     "type": "object",
-                    "description": "建议的改变，只建议不执行",
+                    "description": "建议动作：写清下一步谁做什么；只建议不执行，executed 必须为 false",
                 },
             },
             "required": ["conclusion", "evidence", "confidence", "proposed_change"],

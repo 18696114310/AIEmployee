@@ -845,11 +845,12 @@ def create_flow(body: dict[str, Any]) -> dict[str, Any]:
     run_id = str(body.get("run_id", "")).strip()
     project = str(body.get("project", "")).strip() or REQUESTER
     sop_id = str(body.get("sop_id", "")).strip()
+    title = str(body.get("title", "")).strip()
     context = body.get("context") or {}
     operator = str(body.get("operator", "")).strip() or "Owner"
     if not sop_id:
         raise HTTPException(400, detail={"code": "SOP_REQUIRED"})
-    result = flows.create_flow(run_id, project, sop_id, context, operator)
+    result = flows.create_flow(run_id, project, sop_id, context, operator, title=title)
     if result.get("status") == "FAIL":
         raise HTTPException(400, detail=result)
     return result
@@ -1291,6 +1292,53 @@ def assessment_clear_override(project_id: str, expert_id: str, body: dict[str, A
 
 # ---------- 设置：版本与常规信息 ----------
 # 形态判断在 release.py：容器里比镜像标签里的 commit，本机比 git 远端。
+
+
+def _mock_settings_path() -> Path:
+    return task_queue.data_dir() / "settings.json"
+
+
+def _mock_setting_state() -> dict[str, Any]:
+    path = _mock_settings_path()
+    explicit: bool | None = None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "mock" in data:
+            explicit = bool(data["mock"])
+    except (OSError, ValueError):
+        pass
+    env_mock = (os.getenv("MODEL_BACKEND") or "").strip().lower() == "mock"
+    return {
+        "enabled": explicit if explicit is not None else env_mock,
+        "source": "setting" if explicit is not None else "env",
+        "model_backend_env": os.getenv("MODEL_BACKEND", ""),
+    }
+
+
+@app.get("/api/settings/mock")
+def get_mock_setting() -> dict[str, Any]:
+    """当前是否全局走 mock（设置页开关优先，其次环境变量 MODEL_BACKEND）。"""
+    return _mock_setting_state()
+
+
+@app.post("/api/settings/mock")
+def set_mock_setting(body: dict[str, Any]) -> dict[str, Any]:
+    """开启/关闭 mock：写入数据卷 settings.json，全部专家的模型调用统一生效。"""
+    if "enabled" not in body:
+        raise HTTPException(400, detail={"code": "MOCK_ENABLED_REQUIRED", "message": "缺少 enabled"})
+    enabled = bool(body.get("enabled"))
+    receipt = write_channel.write_guarded(
+        {
+            "target": str(_mock_settings_path()),
+            "payload": json.dumps({"mock": enabled}, ensure_ascii=False),
+            "risk": "low",
+            "requester": WEB_OPERATOR,
+            "extra": {"action": "settings.mock", "enabled": enabled},
+        }
+    )
+    if receipt.get("status") != "committed":
+        raise HTTPException(500, detail={"code": "WRITE_FAILED", "message": "mock 开关写入失败"})
+    return _mock_setting_state()
 
 
 @app.get("/api/system/version")

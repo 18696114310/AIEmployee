@@ -58,15 +58,23 @@ def test_render_keeps_missing_fields():
 # ---------- HTTP 层 ----------
 
 
-def test_template_renders_question_when_absent(data_dir):
+def test_template_renders_question_when_absent(data_dir, monkeypatch):
     """业务不传 question 时，问法由岗位卡渲染，调用方不必持有 prompt。"""
+    captured = {}
+    real_invoke = api.invoke_model
+
+    async def spy(system, tools, question, context, budget, model_id=None):
+        captured["question"] = question
+        return await real_invoke(system, tools, question, context, budget, model_id=model_id)
+
+    monkeypatch.setattr(api, "invoke_model", spy)
     with _client() as client:
         resp = client.post("/investigate", json=BASE, headers=HEADERS)
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    # mock 后端的结论会原样引用问题，所以渲染结果能从结论里看出来。
-    assert "1.0213" in body["conclusion"]
-    assert "2.13%" in body["conclusion"]
+    assert "1.0213" in captured["question"]
+    assert "2.13%" in captured["question"]
+    assert body["status"] == "ok"
     assert resp.headers["X-Run-Id"] == "pos-run-1"
 
 
@@ -150,9 +158,18 @@ def test_health_exposes_positions_and_experts(data_dir):
     assert "redteam" in body["experts"]
 
 
-def test_question_template_can_be_overridden(data_dir):
+def test_question_template_can_be_overridden(data_dir, monkeypatch):
     """业务给了问题就用业务的：模板是默认值，不是强制。"""
+    captured = {}
+    real_invoke = api.invoke_model
+
+    async def spy(system, tools, question, context, budget, model_id=None):
+        captured["question"] = question
+        return await real_invoke(system, tools, question, context, budget, model_id=model_id)
+
+    monkeypatch.setattr(api, "invoke_model", spy)
     body = {**BASE, "run_id": "pos-run-6", "question": "我就要问自己的问题"}
     with _client() as client:
         resp = client.post("/investigate", json=body, headers=HEADERS)
-    assert "我就要问自己的问题" in resp.json()["conclusion"]
+    assert resp.status_code == 200, resp.text
+    assert captured["question"] == "我就要问自己的问题"
