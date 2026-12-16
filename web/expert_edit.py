@@ -21,6 +21,8 @@ if str(GOVERNANCE_DIR) not in sys.path:
     sys.path.insert(0, str(GOVERNANCE_DIR))
 
 from write_channel import write_guarded  # noqa: E402
+import asset_guard  # noqa: E402
+from asset_registry import registry_lock  # noqa: E402
 
 EXPERTS_DIR = REPO_ROOT / "06-experts"
 REGISTRY_PATH = REPO_ROOT / "07-assets" / "registry" / "registry.yaml"
@@ -270,15 +272,10 @@ def _write_registry(lines: list[str], requester: str, action: str, subject: str)
     _write(REGISTRY_PATH, text, requester, action, subject)
 
 
-def set_asset_used_by(
-    asset_id: str, used_by: list[str], requester: str = "web"
+def _write_used_by_locked(
+    asset_id: str, clean: list[str], requester: str
 ) -> list[str]:
-    """直接覆盖某个资产的归属列表。资产池页用它。"""
-    clean: list[str] = []
-    for item in used_by or []:
-        text = str(item or "").strip()
-        if text and text not in clean:
-            clean.append(text)
+    """调用方必须已持有注册表锁：只改自己条目的 used_by，其他条目原样保留。"""
     lines = _registry_text().splitlines()
     start, end = _asset_block(lines, asset_id)
     rendered = f"  used_by: {_inline(clean)}"
@@ -300,17 +297,35 @@ def set_asset_used_by(
     return clean
 
 
+def set_asset_used_by(
+    asset_id: str, used_by: list[str], requester: str = "web"
+) -> list[str]:
+    """直接覆盖某个资产的归属列表。资产池页用它。"""
+    clean: list[str] = []
+    for item in used_by or []:
+        text = str(item or "").strip()
+        if text and text not in clean:
+            clean.append(text)
+    with registry_lock(registry_path=REGISTRY_PATH):
+        _asset_block(_registry_text().splitlines(), asset_id)  # 不存在的资产先报 ASSET_NOT_FOUND
+        unknown = asset_guard.validate_used_by(asset_id, clean)
+        if unknown:
+            raise EditError("USED_BY_UNKNOWN", "归属里引用了不存在的人或项目：" + "、".join(unknown))
+        return _write_used_by_locked(asset_id, clean, requester)
+
+
 def bind_asset(
     expert_id: str, asset_id: str, on: bool, requester: str = "web"
 ) -> list[str]:
     """把某资产挂到/摘离某专家。专家抽屉里的勾选用它。"""
     expert_id = _check_id(expert_id)
-    current = _asset_used_by(asset_id)
-    if on and expert_id not in current:
-        current.append(expert_id)
-    if not on and expert_id in current:
-        current.remove(expert_id)
-    return set_asset_used_by(asset_id, current, requester)
+    with registry_lock(registry_path=REGISTRY_PATH):
+        current = _asset_used_by(asset_id)
+        if on and expert_id not in current:
+            current.append(expert_id)
+        if not on and expert_id in current:
+            current.remove(expert_id)
+        return _write_used_by_locked(asset_id, current, requester)
 
 
 def _asset_indent(lines: list[str]) -> str:
@@ -373,21 +388,22 @@ def create(payload: dict[str, Any], requester: str = "web") -> dict[str, Any]:
         expert_id,
     )
 
-    lines = _registry_text().rstrip("\n").splitlines()
-    indent = _asset_indent(lines)
-    entry = "\n".join(
-        [
-            f"{indent}- id: {expert_id}",
-            f"{indent}  kind: expert",
-            f"{indent}  version: 1.0.0",
-            f"{indent}  path: 06-experts/{expert_id}",
-            f"{indent}  used_by: []",
-            f"{indent}  always_on: {'true' if always_on else 'false'}",
-            f"{indent}  verified_at: {date.today().isoformat()}",
-        ]
-    )
-    lines.extend(entry.splitlines())
-    _write_registry(lines, requester, "expert.register", expert_id)
+    with registry_lock(registry_path=REGISTRY_PATH):
+        lines = _registry_text().rstrip("\n").splitlines()
+        indent = _asset_indent(lines)
+        entry = "\n".join(
+            [
+                f"{indent}- id: {expert_id}",
+                f"{indent}  kind: expert",
+                f"{indent}  version: 1.0.0",
+                f"{indent}  path: 06-experts/{expert_id}",
+                f"{indent}  used_by: []",
+                f"{indent}  always_on: {'true' if always_on else 'false'}",
+                f"{indent}  verified_at: {date.today().isoformat()}",
+            ]
+        )
+        lines.extend(entry.splitlines())
+        _write_registry(lines, requester, "expert.register", expert_id)
     return load(expert_id)
 
 

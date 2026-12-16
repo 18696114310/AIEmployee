@@ -13,16 +13,18 @@ source_of_truth: true
 
 ## 步骤
 
+问题列写 `-` 表示不在 SOP 里复制口径：派单时按该专家专家卡里的职责、输入、输出、边界自动组装问题，修改专家后下一步即按新口径执行；本表只保留步骤、专家与上游依赖。
+
 | step | expert | question | input_from |
 |------|--------|----------|------------|
-| 1 | topic-strategist | 核对本次选题：切入角度是否明确、是否偏离候选、有无自称已执行改动 | - |
-| 2 | script-director | 核对本次脚本每格画面、对白、依据是否齐全，指出不合格的格 | 1 |
-| 3 | content-reviewer | 复核脚本事实依据与情节连续性，只指出问题，不改稿 | 2 |
-| 4 | visual-director | 核对每格有图、角色与画风一致，点名需要重画的格 | 3 |
-| 5 | compliance-auditor | 复核草稿的版权、广告法、敏感内容与品牌风险，拿不准就明说 | 4 |
-| 6 | release-steward | 核对发布前确认信号、幂等记录与当前状态，判断能否放行 | 5 |
-| 7 | effect-analyst | 按最近三十天的分档基线与效果记录，给出 panelCount、coverStyle、publishHour 三组参数建议及各自置信度 | - |
-| 8 | growth-diagnostician | 结合效果复盘结论，判断趋势异常属于选题、脚本、画面还是发布时段，并点名负责专题调研的员工 | 7 |
+| 1 | topic-strategist | - | - |
+| 2 | script-director | - | 1 |
+| 3 | content-reviewer | - | 2 |
+| 4 | visual-director | - | 3 |
+| 5 | compliance-auditor | - | 4 |
+| 6 | release-steward | - | 5 |
+| 7 | effect-analyst | - | - |
+| 8 | growth-diagnostician | - | 7 |
 
 ## 职责区分
 

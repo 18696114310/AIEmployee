@@ -398,6 +398,60 @@ def _provision_issues() -> list[dict[str, str]]:
     return issues
 
 
+def _sop_issues(entries: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """SOP 步骤表引用的专家必须存在；SOP 归属项目时，专家必须在该项目在岗。"""
+    issues: list[dict[str, str]] = []
+    projects = {p.parent.name for p in (REPO_ROOT / "10-projects").glob("*/service.yaml")}
+    for entry in entries:
+        if entry.get("kind") != "sop":
+            continue
+        rel = str(entry.get("path") or "")
+        body = REPO_ROOT / rel / "SOP.md"
+        if not rel or not body.exists():
+            continue
+        people_by_project: dict[str, set[str]] = {}
+        for project in entry.get("used_by") or []:
+            if str(project) not in projects:
+                continue
+            people: set[str] = set()
+            folder = REPO_ROOT / "08-staffing" / str(project)
+            if folder.exists():
+                for card in folder.glob("*.yaml"):
+                    spec = yaml.safe_load(card.read_text(encoding="utf-8")) or {}
+                    if spec.get("minister"):
+                        people.add(str(spec["minister"]).strip())
+                    people.update(str(x).strip() for x in (spec.get("experts") or []))
+            people_by_project[str(project)] = people
+        for line in body.read_text(encoding="utf-8").splitlines():
+            if not line.strip().startswith("|"):
+                continue
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) < 4 or not cells[0].isdigit():
+                continue
+            expert = cells[1]
+            if not (REPO_ROOT / "06-experts" / expert / "expert.md").exists():
+                issues.append(
+                    {
+                        "kind": "sop_unknown_expert",
+                        "id": str(entry.get("id") or ""),
+                        "path": f"{rel}/SOP.md",
+                        "issue": f"第 {cells[0]} 步引用的专家卡不存在：06-experts/{expert}/expert.md",
+                    }
+                )
+                continue
+            for project, people in people_by_project.items():
+                if people and expert not in people:
+                    issues.append(
+                        {
+                            "kind": "sop_unseated_expert",
+                            "id": str(entry.get("id") or ""),
+                            "path": f"{rel}/SOP.md",
+                            "issue": f"第 {cells[0]} 步的专家 {expert} 不在项目 {project} 的编制里",
+                        }
+                    )
+    return issues
+
+
 def check() -> dict[str, Any]:
     registry = yaml.safe_load(REGISTRY_PATH.read_text(encoding="utf-8")) or {}
     entries = registry.get("assets", [])
@@ -420,12 +474,14 @@ def check() -> dict[str, Any]:
 
     issues = _position_issues(registered)
     provision_issues = _provision_issues()
+    sop_issues = _sop_issues(entries)
     staffing_errors, staffing_warns, exemptions = _staffing_issues()
     return {
-        "status": "FAIL" if ghosts or issues or provision_issues or staffing_errors else "PASS",
+        "status": "FAIL" if ghosts or issues or provision_issues or sop_issues or staffing_errors else "PASS",
         "ghosts": ghosts,
         "position_issues": issues,
         "provision_issues": provision_issues,
+        "sop_issues": sop_issues,
         # 会被调用打到脸上的问题：部门没声明、借人、位上没人。
         "staffing_issues": staffing_errors,
         # 不会立刻失败但会烂掉的问题：退役专家、空部门、归属未登记。

@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -76,10 +77,14 @@ def init_db() -> None:
                 operator TEXT,
                 finding_json TEXT,
                 dispatched_at TEXT,
+                definition_hash TEXT,
                 PRIMARY KEY (run_id, step)
             )
             """
         )
+        step_cols = {row[1] for row in conn.execute("PRAGMA table_info(flow_steps)")}
+        if "definition_hash" not in step_cols:
+            conn.execute("ALTER TABLE flow_steps ADD COLUMN definition_hash TEXT")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS flow_events (
@@ -188,7 +193,7 @@ def parse_sop(sop_id: str) -> dict[str, Any] | None:
             {
                 "step": int(cells[0]),
                 "expert": cells[1],
-                "question": cells[2],
+                "question": "" if cells[2] in ("-", "", "—") else cells[2],
                 "input_from": upstream,
             }
         )
@@ -205,6 +210,84 @@ def render_question(template: str, context: dict[str, Any]) -> str:
         value = context.get(key, "")
         return str(value)
     return re.sub(r"\{([a-zA-Z0-9_]+)\}", fill, template)
+
+
+def _read_contract(expert_id: str) -> tuple[dict[str, Any], dict[str, str]]:
+    """读专家卡：frontmatter 与 职责/输入/输出/边界 四段。口径只认专家卡这一处。"""
+    card = EXPERTS_DIR / expert_id / "expert.md"
+    if not card.exists():
+        return {}, {}
+    raw = card.read_text(encoding="utf-8")
+    front: dict[str, Any] = {}
+    body = raw
+    if raw.startswith("---"):
+        parts = raw.split("---", 2)
+        if len(parts) >= 3:
+            try:
+                import yaml
+
+                front = yaml.safe_load(parts[1]) or {}
+            except Exception:  # noqa: BLE001
+                front = {}
+            body = parts[2]
+    sections: dict[str, str] = {}
+    current = ""
+    buf: list[str] = []
+    for line in body.splitlines():
+        if line.startswith("## "):
+            if current:
+                sections[current] = "\n".join(buf).strip()
+            current = line[3:].strip()
+            buf = []
+        elif current:
+            buf.append(line)
+    if current:
+        sections[current] = "\n".join(buf).strip()
+    return front, sections
+
+
+def _auto_question(expert_id: str, context: dict[str, Any]) -> str:
+    """SOP 步骤问题为 - 时，按专家卡口径现场组装问题，不在 SOP 里复制文案。"""
+    front, sections = _read_contract(expert_id)
+    name = str(front.get("name") or expert_id)
+    parts = [f"你是{name}。请按以下口径完成本步骤，并通过 submit_finding 提交结论单："]
+    for title in ("职责", "输入", "输出", "边界"):
+        value = (sections.get(title) or "").strip()
+        if value:
+            parts.append(f"{title}：{value}")
+    try:
+        snapshot = json.dumps(context, ensure_ascii=False)
+    except (TypeError, ValueError):
+        snapshot = str(context)
+    if len(snapshot) > 2000:
+        snapshot = snapshot[:2000] + "…"
+    parts.append(f"本次任务上下文：{snapshot}")
+    return "\n".join(parts)
+
+
+def _definition_hash(expert_id: str, project: str) -> str:
+    """本次派单所引用的口径指纹：专家卡 + 人格 + 该项目下该专家的岗位卡。"""
+    digest = hashlib.sha256()
+    for path in (
+        EXPERTS_DIR / expert_id / "expert.md",
+        EXPERTS_DIR / expert_id / "persona.md",
+    ):
+        if path.exists():
+            digest.update(path.read_bytes())
+    pos_dir = REPO_ROOT / "07-assets" / "positions"
+    if pos_dir.exists():
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        for card in sorted(pos_dir.glob("*.yaml")):
+            try:
+                spec = yaml.safe_load(card.read_text(encoding="utf-8")) or {} if yaml else {}
+            except Exception:  # noqa: BLE001
+                continue
+            if str(spec.get("expert") or "") == expert_id and str(spec.get("project") or "") == project:
+                digest.update(card.read_bytes())
+    return digest.hexdigest()[:16]
 
 
 def create_flow(
@@ -352,17 +435,27 @@ def pending_dispatch(run_id: str, step: int, expert: str) -> tuple[dict[str, Any
         prev = next((s for s in flow["steps"] if s["step"] == target["input_from"]), None)
         upstream = prev.get("finding") if prev else None
     context = {**flow["context"], "upstream": upstream}
+    project = str(flow.get("project") or "")
+    base_question = str(target.get("question") or "").strip()
+    question = base_question or _auto_question(chosen, context)
     payload = {
         "run_id": f"{run_id}-s{step}",
         "expert": chosen,
-        "question": target["question"],
+        "question": question,
         "context": context,
+        "project": project,
+        "definition_hash": _definition_hash(chosen, project),
     }
     return payload, ""
 
 
 def record_dispatch(
-    run_id: str, step: int, expert: str, finding: dict[str, Any], operator: str
+    run_id: str,
+    step: int,
+    expert: str,
+    finding: dict[str, Any],
+    operator: str,
+    definition_hash: str = "",
 ) -> bool:
     """把结论写回步骤，状态 done。事务内校验，防重复派单。"""
     init_db()
@@ -376,13 +469,15 @@ def record_dispatch(
             return False
         conn.execute(
             """UPDATE flow_steps
-               SET status='done', expert=?, operator=?, finding_json=?, dispatched_at=?
+               SET status='done', expert=?, operator=?, finding_json=?, dispatched_at=?,
+                   definition_hash=?
                WHERE run_id=? AND step=?""",
             (
                 expert,
                 operator,
                 json.dumps(finding, ensure_ascii=False),
                 _now(),
+                definition_hash,
                 run_id,
                 step,
             ),

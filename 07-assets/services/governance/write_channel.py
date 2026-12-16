@@ -95,3 +95,40 @@ def write_guarded(op: dict[str, Any]) -> dict[str, Any]:
     written_at = _now()
     _append(audit_path(), {"status": "committed", "at": written_at, **base})
     return {"op_id": op_id, "status": "committed", "written_at": written_at}
+
+
+def delete_guarded(op: dict[str, Any]) -> dict[str, Any]:
+    """删除文件或目录，同样先记 pending 审计，删完记 committed / failed。"""
+    op_id = uuid.uuid4().hex[:12]
+    target = str(op["target"])
+    risk = op.get("risk", "low")
+
+    if risk == "high":
+        if not op.get("authorization") or not _authorized(op["authorization"], target):
+            return {"op_id": op_id, "status": "AUTHORIZATION_REQUIRED", "deleted_at": None}
+
+    base = {
+        "op_id": op_id,
+        "target": target,
+        "risk": risk,
+        "requester": op.get("requester", ""),
+        "authorization": op.get("authorization", ""),
+        **(op.get("extra") or {}),
+    }
+    _append(audit_path(), {"status": "pending", "at": _now(), **base})
+
+    try:
+        path = Path(target)
+        if path.is_dir():
+            import shutil
+
+            shutil.rmtree(path)
+        elif path.exists():
+            path.unlink()
+    except Exception as exc:
+        _append(audit_path(), {"status": "failed", "at": _now(), "error": str(exc), **base})
+        return {"op_id": op_id, "status": "DELETE_FAILED", "deleted_at": None}
+
+    deleted_at = _now()
+    _append(audit_path(), {"status": "committed", "at": deleted_at, **base})
+    return {"op_id": op_id, "status": "committed", "deleted_at": deleted_at}

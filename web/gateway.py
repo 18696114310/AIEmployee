@@ -49,6 +49,7 @@ for extra in (BOOTSTRAP_DIR, ASSET_ADD_DIR, GOVERNANCE_DIR):
 bootstrap = _load("web_bootstrap", BOOTSTRAP_DIR / "bootstrap.py")
 asset_add = _load("web_asset_add", ASSET_ADD_DIR / "asset_add.py")
 write_channel = _load("web_write_channel", GOVERNANCE_DIR / "write_channel.py")
+asset_guard = _load("web_asset_guard", GOVERNANCE_DIR / "asset_guard.py")
 department_defs = _load("web_departments", GOVERNANCE_DIR / "departments.py")
 expert_edit = _load("web_expert_edit", WEB_DIR / "expert_edit.py")
 model_admin = _load("web_model_admin", WEB_DIR / "model_admin.py")
@@ -403,12 +404,44 @@ def _audit(project_id: str) -> list[dict[str, Any]]:
     return out
 
 
+def _requester_for_project(project: str) -> dict[str, Any]:
+    """按流程所属项目找调用方：优先 id 等于项目，其次 allowed_projects 包含项目。"""
+    prov = _yaml(REPO_ROOT / "provision.yaml")
+    entries = prov.get("requesters") or []
+    if project:
+        for entry in entries:
+            if str(entry.get("id")) == project:
+                return entry
+        for entry in entries:
+            if project in [str(x) for x in (entry.get("allowed_projects") or [])]:
+                return entry
+    for entry in entries:
+        if str(entry.get("id")) == REQUESTER:
+            return entry
+    return {}
+
+
+def _flow_position(project: str, expert: str) -> dict[str, str] | None:
+    """项目要求带岗位时，按项目 + 专家找一张岗位卡；找不到返回 None。"""
+    entry = _requester_for_project(project)
+    if not entry.get("require_position"):
+        return None
+    for card in sorted((REPO_ROOT / "07-assets" / "positions").glob("*.yaml")):
+        spec = _yaml(card)
+        if str(spec.get("project") or "") == project and str(spec.get("expert") or "") == expert:
+            return {"position": str(spec.get("id") or card.stem), "stage": str(spec.get("stage") or "")}
+    return None
+
+
 async def _call_expert(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    """转发到专家服务：requester 固定、密钥服务端注入。返回 (状态码, 响应体)。"""
+    """转发到专家服务：按所属项目选调用方与密钥，服务端注入。返回 (状态码, 响应体)。"""
     forward = dict(payload)
-    forward["requester"] = REQUESTER
+    project = str(payload.get("project") or "")
+    entry = _requester_for_project(project) if project else _requester_for_project("")
+    forward["requester"] = str(entry.get("id") or REQUESTER)
     forward.setdefault("mode", "sync")
-    api_key = os.getenv(API_KEY_ENV, "")
+    api_key_env = str(entry.get("api_key_env") or API_KEY_ENV)
+    api_key = os.getenv(api_key_env, "")
     try:
         async with httpx.AsyncClient(timeout=60) as client:
             resp = await client.post(
@@ -774,6 +807,32 @@ def asset_deploy(body: dict[str, Any]) -> dict[str, Any]:
     return asset_add.deploy_plan(plan, authorization)
 
 
+@app.get("/api/assets/{asset_id}/impact")
+def asset_impact(asset_id: str) -> dict[str, Any]:
+    """资产影响面：只读。编辑或删除前看谁还引用它。"""
+    return asset_guard.inspect(asset_id)
+
+
+@app.post("/api/assets/delete")
+def asset_delete(body: dict[str, Any]) -> dict[str, Any]:
+    """删除未使用的资产：Owner 回编号后，删文件并从注册表移除，全程留审计。"""
+    asset_id = str(body.get("id") or "").strip()
+    authorization = str(body.get("authorization") or "").strip()
+    if not asset_id:
+        raise HTTPException(400, detail={"code": "ASSET_ID_REQUIRED", "message": "缺少资产编号"})
+    if not authorization:
+        raise HTTPException(400, detail={"code": "AUTHORIZATION_REQUIRED", "message": "缺少授权编号"})
+    plan = asset_add.delete_plan(asset_id)
+    if plan.get("status") != "PASS":
+        raise HTTPException(400, detail={"code": plan.get("code") or "DELETE_FAILED", "message": plan.get("message") or ""})
+    write_channel.authorize(authorization, plan["target"])
+    write_channel.authorize(authorization, plan["registry_target"])
+    result = asset_add.delete_asset(asset_id, authorization)
+    if result.get("status") != "deleted":
+        raise HTTPException(400, detail={"code": result.get("code") or "DELETE_FAILED", "message": result.get("message") or ""})
+    return result
+
+
 @app.get("/api/sops")
 def list_sops() -> list[dict[str, Any]]:
     """SOP 菜单：给人看的步骤表，只读。"""
@@ -819,13 +878,31 @@ async def dispatch_step(run_id: str, body: dict[str, Any]) -> Any:
     payload, code = flows.pending_dispatch(run_id, step, expert)
     if code:
         raise HTTPException(409 if code == "ALREADY_DISPATCHED" else 400, detail={"code": code})
+    flow_row = flows.get_flow(run_id) or {}
+    project = str(flow_row.get("project") or "")
+    payload["project"] = project
+    entry = _requester_for_project(project)
+    if entry.get("require_position"):
+        slot = _flow_position(project, str(payload.get("expert") or ""))
+        if not slot:
+            raise HTTPException(
+                400,
+                detail={
+                    "code": "POSITION_UNKNOWN",
+                    "message": f"项目 {project} 没有为专家 {payload.get('expert')} 配置岗位卡",
+                },
+            )
+        payload.update(slot)
+    definition_hash = str(payload.pop("definition_hash", "") or "")
     status, finding = await _call_expert(payload)
     if status == 429:
         # 闸门拦下的原样透出：人要知道是哪条阈值、多久能再试。
         raise HTTPException(429, detail=finding.get("detail") or {"code": "GATE_BLOCKED"})
     if status != 200 or finding.get("status") != "ok":
         raise HTTPException(502, detail={"code": "DISPATCH_FAILED", "detail": finding})
-    ok = flows.record_dispatch(run_id, step, payload["expert"], finding, operator)
+    ok = flows.record_dispatch(
+        run_id, step, payload["expert"], finding, operator, definition_hash=definition_hash
+    )
     if not ok:
         raise HTTPException(409, detail={"code": "ALREADY_DISPATCHED"})
     return get_flow(run_id)

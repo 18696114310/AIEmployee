@@ -20,7 +20,9 @@ GOVERNANCE_DIR = SERVICES_DIR / "governance"
 for _extra in (GOVERNANCE_DIR, TOOL_DIR):
     if str(_extra) not in sys.path:
         sys.path.insert(0, str(_extra))
-from write_channel import write_guarded  # noqa: E402
+from write_channel import delete_guarded, write_guarded  # noqa: E402
+from asset_registry import registry_lock  # noqa: E402
+import asset_guard  # noqa: E402
 from pinyin_id import to_slug, unknown_chars  # noqa: E402
 
 REGISTRY_PATH = ASSETS_DIR / "registry" / "registry.yaml"
@@ -246,34 +248,169 @@ def deploy_plan(plan: dict[str, Any], authorization: str = "") -> dict[str, Any]
             }
         written.append(op["target"])
 
-    registry = _registry()
-    entry = plan["registry_entry"]
-    if not any(a.get("id") == entry["id"] for a in registry.get("assets", [])):
-        registry.setdefault("assets", []).append(entry)
-    registry_target = str(plan.get("registry_target") or REGISTRY_PATH)
-    registry_receipt = write_guarded(
-        {
-            "target": registry_target,
-            "payload": yaml.safe_dump(registry, allow_unicode=True, sort_keys=False),
-            "risk": "high",
-            "requester": "asset-add",
-            "authorization": authorization,
-        }
-    )
-    if registry_receipt["status"] != "committed":
-        return {
-            "status": registry_receipt["status"],
-            "op": registry_receipt,
-            "written": written,
-            "partial": True,
-        }
-    written.append(registry_target)
+    with registry_lock(registry_path=REGISTRY_PATH):
+        registry = _registry()
+        entry = plan["registry_entry"]
+        if not any(a.get("id") == entry["id"] for a in registry.get("assets", [])):
+            registry.setdefault("assets", []).append(entry)
+        registry_target = str(plan.get("registry_target") or REGISTRY_PATH)
+        registry_receipt = write_guarded(
+            {
+                "target": registry_target,
+                "payload": yaml.safe_dump(registry, allow_unicode=True, sort_keys=False),
+                "risk": "high",
+                "requester": "asset-add",
+                "authorization": authorization,
+            }
+        )
+        if registry_receipt["status"] != "committed":
+            return {
+                "status": registry_receipt["status"],
+                "op": registry_receipt,
+                "written": written,
+                "partial": True,
+            }
+        written.append(registry_target)
     return {
         "status": "deployed",
         "id": entry["id"],
         "receipt": first_receipt or {},
         "registry": registry_receipt,
         "files": written,
+    }
+
+
+def _delete_blockers(entry: dict[str, Any], registry: dict[str, Any]) -> list[str]:
+    """删除前查引用：仍被在岗卡、其他资产或部门固定岗用着的不能删。"""
+    asset_id = str(entry.get("id") or "")
+    kind = str(entry.get("kind") or "")
+    blockers: list[str] = []
+    if kind == "expert":
+        dept_path = ASSETS_DIR / "registry" / "departments.yaml"
+        try:
+            depts = yaml.safe_load(dept_path.read_text(encoding="utf-8")) or {}
+        except OSError:
+            depts = {}
+        for item in depts.get("departments") or []:
+            if str(item.get("minister") or "") == asset_id:
+                blockers.append(f"部门「{item.get('name') or item.get('id')}」固定部长")
+        staffing_root = REPO_ROOT / "08-staffing"
+        if staffing_root.exists():
+            for card in sorted(staffing_root.rglob("*.yaml")):
+                try:
+                    spec = yaml.safe_load(card.read_text(encoding="utf-8")) or {}
+                except (OSError, yaml.YAMLError):
+                    continue
+                label = f"{card.parent.name}/{spec.get('dept') or card.stem}"
+                if str(spec.get("minister") or "") == asset_id:
+                    blockers.append(f"在岗卡「{label}」部长")
+                if asset_id in [str(x) for x in (spec.get("experts") or [])]:
+                    blockers.append(f"在岗卡「{label}」专家")
+        for other in registry.get("assets", []):
+            if str(other.get("id")) == asset_id:
+                continue
+            if asset_id in [str(x) for x in (other.get("used_by") or [])]:
+                blockers.append(f"被资产「{other.get('name') or other.get('id')}」引用")
+    else:
+        used_by = [str(x) for x in (entry.get("used_by") or []) if str(x).strip()]
+        if used_by:
+            blockers.append(f"被 {'、'.join(used_by)} 引用")
+    return blockers
+
+
+def delete_plan(asset_id: str) -> dict[str, Any]:
+    """删除前校验：资产存在、未被引用、路径在仓库内。不落盘。"""
+    registry = _registry()
+    entry = next((a for a in registry.get("assets", []) if str(a.get("id")) == asset_id), None)
+    if entry is None:
+        return {"status": "FAIL", "code": "ASSET_NOT_FOUND", "message": f"资产不存在：{asset_id}"}
+    kind = str(entry.get("kind") or "")
+    if kind not in KIND_DIRS:
+        return {"status": "FAIL", "code": "VALIDATION_FAILED", "message": f"暂不支持删除该类型：{kind}"}
+    blockers = list(_delete_blockers(entry, registry))
+    try:
+        for item in asset_guard.delete_blockers(asset_id):
+            if item.startswith("资产不存在") or item in blockers:
+                continue
+            blockers.append(item)
+    except Exception:  # noqa: BLE001
+        pass
+    if blockers:
+        return {
+            "status": "FAIL",
+            "code": "ASSET_IN_USE",
+            "message": "资产仍被引用，不能删除：" + "；".join(dict.fromkeys(blockers)),
+        }
+    rel = str(entry.get("path") or "").strip()
+    if not rel:
+        return {"status": "FAIL", "code": "VALIDATION_FAILED", "message": "注册表条目缺少 path"}
+    root = REPO_ROOT.resolve()
+    target = (REPO_ROOT / rel).resolve()
+    if root not in target.parents:
+        return {"status": "FAIL", "code": "VALIDATION_FAILED", "message": f"路径不在仓库内：{rel}"}
+    return {
+        "status": "PASS",
+        "id": asset_id,
+        "kind": kind,
+        "name": str(entry.get("name") or asset_id),
+        "target": str(target),
+        "registry_target": str(REGISTRY_PATH),
+    }
+
+
+def delete_asset(asset_id: str, authorization: str = "") -> dict[str, Any]:
+    """删除资产：先去注册表登记的文件，再改注册表；每一步都走审计。"""
+    plan = delete_plan(asset_id)
+    if plan.get("status") != "PASS":
+        return plan
+    file_receipt = delete_guarded(
+        {
+            "target": plan["target"],
+            "risk": "high",
+            "requester": "asset-delete",
+            "authorization": authorization,
+            "extra": {"kind": plan["kind"], "asset_id": asset_id},
+        }
+    )
+    if file_receipt.get("status") != "committed":
+        return {
+            "status": "FAIL",
+            "code": file_receipt.get("status") or "DELETE_FAILED",
+            "message": "删除资产文件失败",
+            "op": file_receipt,
+        }
+    with registry_lock(registry_path=REGISTRY_PATH):
+        registry = _registry()
+        registry["assets"] = [
+            a for a in registry.get("assets", []) if str(a.get("id")) != asset_id
+        ]
+        reg_receipt = write_guarded(
+            {
+                "target": str(REGISTRY_PATH),
+                "payload": yaml.safe_dump(registry, allow_unicode=True, sort_keys=False),
+                "risk": "high",
+                "requester": "asset-delete",
+                "authorization": authorization,
+                "extra": {"kind": "asset_delete", "asset_id": asset_id},
+            }
+        )
+    if reg_receipt.get("status") != "committed":
+        return {
+            "status": "FAIL",
+            "code": reg_receipt.get("status") or "WRITE_FAILED",
+            "message": "资产文件已删除，但注册表更新失败",
+            "partial": True,
+            "files": [plan["target"]],
+            "registry": reg_receipt,
+        }
+    return {
+        "status": "deleted",
+        "id": asset_id,
+        "name": plan["name"],
+        "kind": plan["kind"],
+        "files": [plan["target"], str(REGISTRY_PATH)],
+        "receipt": file_receipt,
+        "registry": reg_receipt,
     }
 
 

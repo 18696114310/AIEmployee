@@ -414,6 +414,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .flow-step-body { flex: 1; min-width: 0; }
 .flow-step-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .flow-step-title { font-weight: 600; font-size: 12px; }
+.flow-step-side { display: inline-flex; align-items: center; gap: 8px; }
+.flow-expert-switch { border: 0; background: transparent; color: var(--muted-fg); font-size: 11px; padding: 1px 3px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.flow-expert-switch:hover { color: var(--fg); }
 .flow-q { margin: 7px 0 0; font-size: 12px; }
 .upstream-box { background: var(--secondary); border: 1px solid var(--border); border-radius: var(--radius-xs); padding: 8px 11px; margin-top: 8px; font-size: 11px; }
 .upstream-box .ub-title { font-weight: 600; font-size: 10px; color: var(--muted-fg); margin-bottom: 3px; }
