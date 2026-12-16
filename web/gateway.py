@@ -1,12 +1,14 @@
 """Web 网关：静态托管 + 项目维度只读查询 + 转发 /investigate。密钥只在服务端。"""
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import os
 import re
 import sqlite3
 import sys
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -37,6 +39,7 @@ def _load(name: str, path: Path):
 task_queue = _load("web_task_queue", TASK_SYSTEM_DIR / "queue.py")
 flows = _load("web_flows", TASK_SYSTEM_DIR / "flows.py")
 triggers = _load("web_triggers", TASK_SYSTEM_DIR / "triggers.py")
+automation = _load("web_automation", TASK_SYSTEM_DIR / "automations.py")
 import gate  # noqa: E402  闸门与账本用真模块，和专家服务共享同一份数据
 import ledger  # noqa: E402
 
@@ -67,7 +70,37 @@ DUTY = {
     "expert": {"label": "专家 · 做事", "scope": "交付 · 自检", "limit": "不给自己排班"},
 }
 
-app = FastAPI(title="one-company web-gateway", version="2.0.0")
+AUTOMATION_TICK_S = max(5.0, float(os.getenv("AUTOMATION_TICK_S", "15") or 15))
+
+
+async def _automation_loop() -> None:
+    """SOP 定时任务循环：每轮检查到期规则并新建流程；异常不拖垮 web 服务。"""
+    await asyncio.sleep(2)
+    while True:
+        try:
+            await asyncio.to_thread(automation.run_due)
+        except Exception:
+            pass
+        await asyncio.sleep(AUTOMATION_TICK_S)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    task = None
+    if os.getenv("AUTOMATION_ENABLED", "1").lower() not in ("0", "false", "off"):
+        task = asyncio.create_task(_automation_loop())
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except BaseException:
+                pass
+
+
+app = FastAPI(title="one-company web-gateway", version="2.0.0", lifespan=_lifespan)
 release.VERSION_FALLBACK = app.version
 
 # 启动先补种一次：命名卷只会在第一次创建时拷镜像内容，之后仓库里新加的项目、
@@ -895,6 +928,10 @@ async def dispatch_step(run_id: str, body: dict[str, Any]) -> Any:
             )
         payload.update(slot)
     definition_hash = str(payload.pop("definition_hash", "") or "")
+    attempt = flows.begin_attempt(run_id, step)
+    if not attempt:
+        raise HTTPException(409, detail={"code": "ALREADY_DISPATCHED"})
+    payload["run_id"] = flows.step_run_id(run_id, step, attempt)
     status, finding = await _call_expert(payload)
     if status == 429:
         # 闸门拦下的原样透出：人要知道是哪条阈值、多久能再试。
@@ -920,6 +957,39 @@ def advance_flow(run_id: str, body: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+@app.post("/api/flows/{run_id}/rollback")
+def rollback_flow(run_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """回退到指定步骤（也用于重试前的重置），清空本步及后续结论。"""
+    step = int(body.get("step", 0))
+    operator = str(body.get("operator", "")).strip() or "Owner"
+    action = str(body.get("action", "rollback") or "rollback")
+    result = flows.rollback(run_id, step, operator, action=action)
+    if result.get("status") == "FAIL":
+        raise HTTPException(400, detail=result)
+    return get_flow(run_id)
+
+
+@app.post("/api/flows/{run_id}/skip")
+def skip_flow_step(run_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """跳过当前待派步骤，不调用模型。"""
+    step = int(body.get("step", 0))
+    operator = str(body.get("operator", "")).strip() or "Owner"
+    result = flows.skip_step(run_id, step, operator)
+    if result.get("status") == "FAIL":
+        raise HTTPException(400, detail=result)
+    return get_flow(run_id)
+
+
+@app.post("/api/flows/{run_id}/reopen")
+def reopen_flow(run_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """重新打开已结案流程，保留已有步骤结果。"""
+    operator = str(body.get("operator", "")).strip() or "Owner"
+    result = flows.reopen(run_id, operator)
+    if result.get("status") == "FAIL":
+        raise HTTPException(400, detail=result)
+    return get_flow(run_id)
+
+
 @app.post("/api/flows/{run_id}/close")
 def close_flow(run_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """人主动结案（提前终止），留痕。"""
@@ -928,6 +998,74 @@ def close_flow(run_id: str, body: dict[str, Any]) -> dict[str, Any]:
     if result.get("status") == "FAIL":
         raise HTTPException(400, detail=result)
     return result
+
+
+# ---------- SOP 自动化（第一版：按 cron 定时新建流程） ----------
+
+
+@app.get("/api/projects/{project_id}/automations")
+def project_automations(project_id: str) -> list[dict[str, Any]]:
+    return automation.list_automations(project_id)
+
+
+@app.get("/api/automations/context-template")
+def automation_context_template(project: str = "", sop_id: str = "") -> dict[str, Any]:
+    return automation.get_context_template(project, sop_id)
+
+
+@app.post("/api/automations")
+def create_automation(body: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return automation.create_automation(
+            project=str(body.get("project", "")).strip(),
+            name=str(body.get("name", "")).strip(),
+            sop_id=str(body.get("sop_id", "")).strip(),
+            cron=str(body.get("cron", "")).strip(),
+            context=body.get("context", {}),
+            enabled=bool(body.get("enabled", True)),
+            operator=str(body.get("operator", "")).strip() or WEB_OPERATOR,
+        )
+    except automation.AutomationError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.patch("/api/automations/{automation_id}")
+def update_automation(automation_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return automation.update_automation(
+            automation_id, body, operator=str(body.get("operator", "")).strip() or WEB_OPERATOR
+        )
+    except automation.AutomationError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.post("/api/automations/{automation_id}/toggle")
+def toggle_automation(automation_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return automation.set_enabled(
+            automation_id,
+            bool(body.get("enabled")),
+            operator=str(body.get("operator", "")).strip() or WEB_OPERATOR,
+        )
+    except automation.AutomationError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.post("/api/automations/{automation_id}/run")
+def run_automation(automation_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return automation.run_now(
+            automation_id, operator=str(body.get("operator", "")).strip() or WEB_OPERATOR
+        )
+    except automation.AutomationError as exc:
+        raise HTTPException(400, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@app.delete("/api/automations/{automation_id}")
+def delete_automation(automation_id: str) -> dict[str, Any]:
+    if not automation.delete_automation(automation_id):
+        raise HTTPException(404, detail={"code": "AUTOMATION_NOT_FOUND", "message": "自动化任务不存在"})
+    return {"status": "ok"}
 
 
 # ---------- 闸门与触发 ----------

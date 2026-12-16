@@ -403,7 +403,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .step-mark.done { background: var(--success-bg); color: var(--success); border-color: var(--success); }
 .step-mark.ready { background: var(--info-bg); color: var(--info); border-color: var(--info); }
 .step-mark.stopped { background: var(--secondary); color: var(--muted-fg); border-color: var(--border); }
+.step-mark.skipped { background: var(--secondary); color: var(--muted-fg); border-color: var(--border); border-style: dashed; }
 .flow-step.is-stopped .flow-step-title, .flow-step.is-stopped .flow-q { color: var(--muted-fg); }
+.flow-step.is-skipped .flow-step-title, .flow-step.is-skipped .flow-q { color: var(--muted-fg); }
 .flow-closed { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding: 9px 12px;
   border: 1px solid var(--success); border-radius: var(--radius-xs); background: var(--success-bg); font-size: 12px; }
 .flow-closed b { color: var(--success); }

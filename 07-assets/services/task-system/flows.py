@@ -85,6 +85,10 @@ def init_db() -> None:
         step_cols = {row[1] for row in conn.execute("PRAGMA table_info(flow_steps)")}
         if "definition_hash" not in step_cols:
             conn.execute("ALTER TABLE flow_steps ADD COLUMN definition_hash TEXT")
+        if "attempt" not in step_cols:
+            # 旧库已有步骤视为用过第 1 次尝试，后续重试从第 2 次编号开始，避免撞上旧账本。
+            conn.execute("ALTER TABLE flow_steps ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE flow_steps SET attempt=1")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS flow_events (
@@ -394,12 +398,14 @@ def list_flows(project: str) -> list[dict[str, Any]]:
         data["context"] = json.loads(data.pop("context_json"))
         counts = conn.execute(
             """SELECT COUNT(*) AS total,
-                      SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) AS finished
+                      SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) AS finished,
+                      SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skipped
                  FROM flow_steps WHERE run_id=?""",
             (row["run_id"],),
         ).fetchone()
         data["total_steps"] = int(counts["total"] or 0)
         data["done_steps"] = int(counts["finished"] or 0)
+        data["skipped_steps"] = int(counts["skipped"] or 0)
         out.append(data)
     return out
 
@@ -457,6 +463,156 @@ def pending_dispatch(run_id: str, step: int, expert: str) -> tuple[dict[str, Any
         "definition_hash": _definition_hash(chosen, project),
     }
     return payload, ""
+
+
+def step_run_id(run_id: str, step: int, attempt: int) -> str:
+    """每步每次尝试的专家请求编号；首次沿用旧格式，重试追加尝试序号避开账本缓存。"""
+    if attempt <= 1:
+        return f"{run_id}-s{step}"
+    return f"{run_id}-s{step}-a{attempt}"
+
+
+def begin_attempt(run_id: str, step: int) -> int:
+    """给重试或重复派单分配新的尝试序号；步骤不是待派状态时返回 0。"""
+    init_db()
+    with sqlite3.connect(db_path(), timeout=10) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        run = conn.execute("SELECT status FROM flow_runs WHERE run_id=?", (run_id,)).fetchone()
+        if run is None or run[0] != "in_progress":
+            conn.commit()
+            return 0
+        row = conn.execute(
+            "SELECT status, COALESCE(attempt, 0) FROM flow_steps WHERE run_id=? AND step=?",
+            (run_id, step),
+        ).fetchone()
+        if row is None or row[0] != "ready":
+            conn.commit()
+            return 0
+        attempt = int(row[1] or 0) + 1
+        conn.execute(
+            "UPDATE flow_steps SET attempt=? WHERE run_id=? AND step=?", (attempt, run_id, step)
+        )
+        conn.commit()
+        return attempt
+
+
+def rollback(run_id: str, step: int, operator: str, action: str = "rollback") -> dict[str, Any]:
+    """回退到某一步：清空本步与后续结论，本步退回待派，流程自动重新打开。"""
+    init_db()
+    kind = action if action in ("rollback", "retry") else "rollback"
+    with sqlite3.connect(db_path(), timeout=10) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        run = conn.execute("SELECT status FROM flow_runs WHERE run_id=?", (run_id,)).fetchone()
+        if run is None:
+            conn.commit()
+            return {"status": "FAIL", "code": "RUN_ID_UNKNOWN"}
+        target = conn.execute(
+            "SELECT status FROM flow_steps WHERE run_id=? AND step=?", (run_id, step)
+        ).fetchone()
+        if target is None:
+            conn.commit()
+            return {"status": "FAIL", "code": "STEP_UNKNOWN"}
+        if target[0] not in ("done", "skipped"):
+            conn.commit()
+            return {"status": "FAIL", "code": "STEP_NOT_DONE"}
+        now = _now()
+        conn.execute(
+            """UPDATE flow_steps
+               SET status='ready', operator=NULL, finding_json=NULL,
+                   dispatched_at=NULL, definition_hash=NULL
+               WHERE run_id=? AND step=?""",
+            (run_id, step),
+        )
+        conn.execute(
+            """UPDATE flow_steps
+               SET status='waiting', operator=NULL, finding_json=NULL,
+                   dispatched_at=NULL, definition_hash=NULL
+               WHERE run_id=? AND step>?""",
+            (run_id, step),
+        )
+        conn.execute(
+            "UPDATE flow_runs SET status='in_progress', current_step=?, updated_at=? WHERE run_id=?",
+            (step, now, run_id),
+        )
+        _emit(conn, run_id, step, kind, operator, now)
+        conn.commit()
+    return get_flow(run_id) or {"status": "FAIL", "code": "NOT_FOUND"}
+
+
+def skip_step(run_id: str, step: int, operator: str) -> dict[str, Any]:
+    """跳过当前待派步骤（不调用模型），直接解锁下一步；最后一步跳过则结案。"""
+    init_db()
+    with sqlite3.connect(db_path(), timeout=10) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        run = conn.execute("SELECT status FROM flow_runs WHERE run_id=?", (run_id,)).fetchone()
+        if run is None:
+            conn.commit()
+            return {"status": "FAIL", "code": "RUN_ID_UNKNOWN"}
+        if run[0] != "in_progress":
+            conn.commit()
+            return {"status": "FAIL", "code": "FLOW_CLOSED"}
+        target = conn.execute(
+            "SELECT status FROM flow_steps WHERE run_id=? AND step=?", (run_id, step)
+        ).fetchone()
+        if target is None:
+            conn.commit()
+            return {"status": "FAIL", "code": "STEP_UNKNOWN"}
+        if target[0] != "ready":
+            conn.commit()
+            return {
+                "status": "FAIL",
+                "code": "ALREADY_DISPATCHED" if target[0] == "done" else "STEP_NOT_READY",
+            }
+        now = _now()
+        conn.execute(
+            """UPDATE flow_steps
+               SET status='skipped', operator=?, finding_json=NULL,
+                   dispatched_at=?, definition_hash=NULL
+               WHERE run_id=? AND step=?""",
+            (operator, now, run_id, step),
+        )
+        nxt = conn.execute(
+            "SELECT step FROM flow_steps WHERE run_id=? AND step>? ORDER BY step LIMIT 1",
+            (run_id, step),
+        ).fetchone()
+        if nxt is None:
+            conn.execute(
+                "UPDATE flow_runs SET status='done', updated_at=? WHERE run_id=?", (now, run_id)
+            )
+        else:
+            conn.execute(
+                "UPDATE flow_steps SET status='ready' WHERE run_id=? AND step=?",
+                (run_id, nxt[0]),
+            )
+            conn.execute(
+                "UPDATE flow_runs SET current_step=?, updated_at=? WHERE run_id=?",
+                (nxt[0], now, run_id),
+            )
+        _emit(conn, run_id, step, "skip", operator, now)
+        conn.commit()
+    return get_flow(run_id) or {"status": "FAIL", "code": "NOT_FOUND"}
+
+
+def reopen(run_id: str, operator: str) -> dict[str, Any]:
+    """重新打开已结案流程，保留已有步骤结果，继续从当前步骤操作。"""
+    init_db()
+    with sqlite3.connect(db_path(), timeout=10) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        run = conn.execute("SELECT status FROM flow_runs WHERE run_id=?", (run_id,)).fetchone()
+        if run is None:
+            conn.commit()
+            return {"status": "FAIL", "code": "RUN_ID_UNKNOWN"}
+        if run[0] != "done":
+            conn.commit()
+            return {"status": "FAIL", "code": "FLOW_NOT_CLOSED"}
+        now = _now()
+        conn.execute(
+            "UPDATE flow_runs SET status='in_progress', updated_at=? WHERE run_id=?",
+            (now, run_id),
+        )
+        _emit(conn, run_id, None, "reopen", operator, now)
+        conn.commit()
+    return get_flow(run_id) or {"status": "FAIL", "code": "NOT_FOUND"}
 
 
 def record_dispatch(
@@ -600,7 +756,7 @@ def operator_stats(project: str) -> dict[str, dict[str, int]]:
         slot = out.setdefault(operator, {"dispatched": 0, "judged": 0})
         if action == "dispatch":
             slot["dispatched"] += int(count)
-        elif action in ("advance", "close"):
+        elif action in ("advance", "close", "rollback", "retry", "skip", "reopen"):
             slot["judged"] += int(count)
     return out
 
@@ -615,7 +771,16 @@ def flow_events(run_id: str) -> list[dict[str, Any]]:
     flow = get_flow(run_id)
     if flow is None:
         return []
-    labels = {"create": "建流程", "dispatch": "派单", "advance": "推进", "close": "结案"}
+    labels = {
+        "create": "建流程",
+        "dispatch": "派单",
+        "advance": "推进",
+        "close": "结案",
+        "rollback": "回退",
+        "retry": "重试",
+        "skip": "跳过",
+        "reopen": "重新打开",
+    }
     with sqlite3.connect(db_path()) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(

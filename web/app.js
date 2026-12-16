@@ -227,7 +227,7 @@ const KIND_ICON = { expert: '◈', skill: '◐', memory: '▤', sop: '≡', tool
 const STATUS_TEXT = { busy: '任务中', idle: '空闲', off: '休息' };
 const OPERATOR = 'Owner';
 
-const ICON = { overview: '▦', staff: '♟', flows: '⇄', assets: '◫', models: '◈', gates: '⛭', investigations: '⌕', tasks: '✓', audit: '⛨', settings: '⚙' };
+const ICON = { overview: '▦', staff: '♟', flows: '⇄', assets: '◫', models: '◈', gates: '⛭', automation: '◷', investigations: '⌕', tasks: '✓', audit: '⛨', settings: '⚙' };
 
 function fmtNum(n) {
   const v = Number(n) || 0;
@@ -266,6 +266,7 @@ function navHtml(busyCount, taskCount) {
     ]],
     ['运行', [
       ['gates', '规则', window.__gateBlocked ? String(window.__gateBlocked) : ''],
+      ['automation', '自动化', ''],
       ['investigations', '调研', ''],
       ['tasks', '任务', taskCount ? String(taskCount) : ''],
       ['audit', '例外', busyCount ? String(busyCount) : ''],
@@ -398,6 +399,7 @@ async function renderProject() {
     assets: ['资产库', '专家 / 技能 / 记忆 / SOP / tool 分层清单'],
     models: ['模型管理', '中文名与关键参数 · 选默认、启停、给专家分配'],
     gates: ['规则', '频率、阈值、熔断与触发条件 · 阈值写进定义层 yaml 即时生效'],
+    automation: ['自动化', 'SOP 定时任务 · 按 cron 到点自动新建流程，步骤仍由人在流程台派发与推进'],
     investigations: ['调研', '专家给出过什么结论、依据是什么、能不能用'],
     tasks: ['任务', '队列任务与状态流转、完成后的复核'],
     audit: ['例外', '谁在什么时候改了什么、是否经过授权'],
@@ -416,7 +418,7 @@ async function renderProject() {
 async function renderTab() {
   const map = {
     overview: renderOverview, staff: renderStaff, flows: renderFlows, assets: renderAssets,
-    models: renderModels, gates: renderGates,
+    models: renderModels, gates: renderGates, automation: renderAutomations,
     investigations: renderInvestigations, tasks: renderTasks, audit: renderAudit,
     settings: renderSettings,
   };
@@ -1851,16 +1853,18 @@ async function renderFlows() {
   const list = shown.map((f) => {
     const total = Number(f.total_steps || 0);
     const finished = Number(f.done_steps || 0);
-    // 进度按实际做完的步骤算：提前结案不该显示成 100%。
-    const pct = total ? Math.round(finished / total * 100) : 0;
+    const skipped = Number(f.skipped_steps || 0);
+    const settled = finished + skipped;
+    // 进度按实际处理过的步骤算：提前结案不该显示成 100%。
+    const pct = total ? Math.round(settled / total * 100) : 0;
     const meta = f.status === 'done'
-      ? (finished === total ? '全部完成' : `已结案 · 完成 ${finished}/${total} 步`)
+      ? (settled === total ? (skipped ? `全部完成（跳过 ${skipped} 步）` : '全部完成') : `已结案 · 完成 ${finished}/${total} 步`)
       : `步骤 ${f.current_step || 1}/${total || '—'}`;
     const sub = [flowContextSummary(f), meta].filter(Boolean).join(' · ');
     return `<button class="flow-pick ${f.run_id === activeFlowId ? 'on' : ''}" data-flow="${esc(f.run_id)}" title="流程编号 ${esc(f.run_id)}">
       <span class="fp-top"><span class="fp-id">${esc(flowDisplayTitle(f))}</span><span class="tag ${f.status === 'done' ? 'done' : 'ready'}">${f.status === 'done' ? '已结案' : '进行中'}</span></span>
       <span class="fp-meta">${esc(sub)}</span>
-      <span class="fp-bar"><i style="width:${pct}%" class="${f.status === 'done' && finished < total ? 'stopped' : ''}"></i></span>
+      <span class="fp-bar"><i style="width:${pct}%" class="${f.status === 'done' && settled < total ? 'stopped' : ''}"></i></span>
     </button>`;
   }).join('');
   const tabs = [['all', '全部', flows.length], ['running', '进行中', flows.filter((f) => f.status === 'in_progress').length], ['done', '已结案', flows.filter((f) => f.status === 'done').length]];
@@ -1891,18 +1895,21 @@ function renderFlowDetail(f) {
   const closed = f.status === 'done';
   const lastStep = f.steps.length ? Math.max(...f.steps.map((s) => s.step)) : 0;
   const closeEv = (f.events || []).find((e) => e.kind === 'close');
-  const unfinished = f.steps.filter((s) => s.status !== 'done').length;
+  const unfinished = f.steps.filter((s) => s.status !== 'done' && s.status !== 'skipped').length;
+  const skippedCount = f.steps.filter((s) => s.status === 'skipped').length;
   const steps = f.steps.map((s) => {
-    // 结案后没做完的步骤一律显示「已终止」，不再给按钮，免得看起来还能继续派单。
-    const stopped = closed && s.status !== 'done';
-    const markCls = s.status === 'done' ? 'done' : (stopped ? 'stopped' : (s.status === 'ready' ? 'ready' : ''));
-    const tagCls = s.status === 'done' ? 'done' : (stopped ? 'stopped' : (s.status === 'ready' ? 'ready' : 'waiting'));
-    const statusTag = stopped ? '已终止' : ({ done: '已完成', ready: '待派', waiting: '未开始' }[s.status] || s.status);
-    const markText = s.status === 'done' ? '✓' : (stopped ? '×' : s.step);
+    // 结案后没做完的步骤显示「已终止」，已跳过保持「已跳过」，不再给按钮。
+    const skipped = s.status === 'skipped';
+    const stopped = closed && s.status !== 'done' && !skipped;
+    const markCls = s.status === 'done' ? 'done' : (skipped ? 'skipped' : (stopped ? 'stopped' : (s.status === 'ready' ? 'ready' : '')));
+    const tagCls = s.status === 'done' ? 'done' : (skipped ? 'stopped' : (stopped ? 'stopped' : (s.status === 'ready' ? 'ready' : 'waiting')));
+    const statusTag = skipped ? '已跳过' : (stopped ? '已终止' : ({ done: '已完成', ready: '待派', waiting: '未开始' }[s.status] || s.status));
+    const markText = s.status === 'done' ? '✓' : (skipped ? '—' : (stopped ? '×' : s.step));
     let upstream = '';
     if (s.input_from) {
       const prev = f.steps.find((x) => x.step === s.input_from);
-      const text = prev && prev.finding ? `${prev.finding.conclusion || ''}（${prev.finding.confidence ?? '—'}）` : (stopped ? '流程已结束' : '等待上游结论');
+      const text = prev && prev.finding ? `${prev.finding.conclusion || ''}（${prev.finding.confidence ?? '—'}）`
+        : (prev && prev.status === 'skipped' ? '上游步骤已跳过' : (stopped ? '流程已结束' : '等待上游结论'));
       upstream = `<div class="upstream-box"><div class="ub-title">上游输入 ← 步骤 ${s.input_from} 结论</div>${esc(text)}</div>`;
     }
     let finding = '';
@@ -1915,7 +1922,7 @@ function renderFlowDetail(f) {
         ? `<div class="fb-section"><div class="fb-label">建议动作</div><div class="fb-action">${esc(String(ch.action))}${ch.executed ? ' <span class="tag danger">已执行</span>' : ''}</div></div>`
         : '';
       finding = `<div class="finding-box">
-        <div class="fb-title">结论单 · 请求编号 ${esc(s.run_id || `${f.run_id}-s${s.step}`)}</div>
+        <div class="fb-title">结论单 · 请求编号 ${esc(s.finding.run_id || s.run_id || `${f.run_id}-s${s.step}`)}</div>
         <div class="fb-conclusion">${fv.verdict ? `<span class="tag ${VERDICT_TONE[fv.verdict] || ''} fb-verdict">${esc(fv.verdict)}</span>` : ''}<span class="fb-text">${esc(fv.body || '（无结论）')}</span></div>
         ${ev ? `<div class="fb-section"><div class="fb-label">核查要点</div><ol class="evidence">${ev}</ol></div>` : ''}
         ${action}
@@ -1927,13 +1934,23 @@ function renderFlowDetail(f) {
     if (!closed && s.status === 'ready') {
       actions = `<div class="flow-actions">
         <button class="flow-btn primary" data-dispatch="${s.step}">派发给 ${esc(expertCnName(chosen))}</button>
+        <button class="flow-btn" data-skip="${s.step}">跳过</button>
       </div>`;
     } else if (!closed && s.status === 'done') {
       // 按钮写明点下去会发生什么，最后一步直接说「完成并结案」。
       const tail = s.step === lastStep ? '完成并结案' : '看完结论 · 推进';
-      actions = `<div class="flow-actions"><button class="flow-btn" data-advance="${s.step}">${tail}</button></div>`;
+      actions = `<div class="flow-actions">
+        <button class="flow-btn" data-advance="${s.step}">${tail}</button>
+        <button class="flow-btn" data-retry="${s.step}">重试</button>
+        <button class="flow-btn" data-rollback="${s.step}">回退</button>
+      </div>`;
+    } else if (!closed && s.status === 'skipped') {
+      actions = `<div class="flow-actions">
+        <button class="flow-btn" data-retry="${s.step}">重试</button>
+        <button class="flow-btn" data-rollback="${s.step}">回退</button>
+      </div>`;
     }
-    return `<div class="flow-step ${stopped ? 'is-stopped' : ''}">
+    return `<div class="flow-step ${stopped ? 'is-stopped' : ''}${skipped ? ' is-skipped' : ''}">
       <div class="step-mark ${markCls}">${esc(markText)}</div>
       <div class="flow-step-body">
         <div class="flow-step-top">
@@ -1949,7 +1966,7 @@ function renderFlowDetail(f) {
   }).join('');
   const closeBanner = closed ? `<div class="flow-closed">
     <b>${closeEv ? '提前结案' : '流程已完成'}</b>
-    <span>${closeEv ? `由 ${esc(closeEv.operator || f.operator)} 于 ${esc(closeEv.at)} 结束` : `全部 ${f.steps.length} 步已完成`}${unfinished ? ` · 剩余 ${unfinished} 步未执行` : ''}</span>
+    <span>${closeEv ? `由 ${esc(closeEv.operator || f.operator)} 于 ${esc(closeEv.at)} 结束` : `全部 ${f.steps.length} 步已处理${skippedCount ? `（跳过 ${skippedCount} 步）` : ''}`}${unfinished ? ` · 剩余 ${unfinished} 步未执行` : ''}</span>
   </div>` : '';
   const events = (f.events || []).map((e) => `<div class="event-row">
     <span class="ev-at">${esc(e.at)}</span><span class="ev-kind ev-${esc(e.kind)}">${esc(e.label || e.kind)}</span>
@@ -1958,7 +1975,9 @@ function renderFlowDetail(f) {
   return `<div class="card">
     <div class="card-head"><h2>${esc(flowDisplayTitle(f))}</h2><span class="tag ${closed ? 'done' : 'ready'}">${closed ? '已结案' : '进行中'}</span></div>
     <p class="card-sub">${esc([flowContextSummary(f), `模板 ${sopNameOf(f.sop_id)}`, `建流程 ${f.operator || '—'}`].filter(Boolean).join(' · '))}</p>${closeBanner}${steps}
-    ${closed ? '' : `<div class="flow-actions flow-foot"><button class="flow-btn danger-outline" data-close-flow="1">提前结案</button><span class="hint">结束后剩余步骤不再执行</span></div>`}
+    ${closed
+      ? `<div class="flow-actions flow-foot"><button class="flow-btn" data-reopen-flow="1">重新打开流程</button><span class="hint">重新打开后可回退或重试步骤</span></div>`
+      : `<div class="flow-actions flow-foot"><button class="flow-btn danger-outline" data-close-flow="1">提前结案</button><span class="hint">结束后剩余步骤不再执行</span></div>`}
   </div>
   <div class="card"><div class="card-head"><h2>操作留痕</h2><span class="hint">append-only</span></div>${events || '<p class="empty-line">暂无留痕</p>'}</div>`;
 }
@@ -1991,6 +2010,30 @@ function openExpertSwitch(step) {
     delete flowExpertPick[`${f.run_id}:${step}`];
     hideModal();
     await renderFlows();
+  });
+}
+
+function flowConfirm({ title, body, okText, onOk }) {
+  showModal(title, `
+    <p>${body}</p>
+    <div class="modal-actions">
+      <button id="fm-cancel" class="btn">取消</button>
+      <button id="fm-ok" class="btn primary">${esc(okText)}</button>
+    </div>
+    <p id="fm-err" class="danger-text" style="margin-top:8px"></p>`);
+  $('fm-cancel').addEventListener('click', hideModal);
+  $('fm-ok').addEventListener('click', async () => {
+    const btn = $('fm-ok');
+    btn.disabled = true; btn.textContent = '处理中…';
+    const showErr = (msg) => {
+      $('fm-err').textContent = msg;
+      btn.disabled = false; btn.textContent = okText;
+    };
+    try {
+      await onOk(showErr);
+    } catch (e) {
+      showErr('操作失败，请稍后重试');
+    }
   });
 }
 
@@ -2028,9 +2071,82 @@ function bindFlowActions() {
     await renderFlows();
     if (res.status === 'done') flowToast('流程已完成并结案');
   }));
+  $('tab-body').querySelectorAll('[data-retry]').forEach((b) => b.addEventListener('click', () => {
+    const step = Number(b.dataset.retry);
+    const row = (activeFlow?.steps || []).find((x) => x.step === step);
+    if (!row) return;
+    const expert = row.expert || chosenStepExpert(activeFlow, row) || '';
+    flowConfirm({
+      title: `重试步骤 ${step} · ${expertCnName(expert)}`,
+      body: '将清除本步骤及后续步骤已有结论，并以新的请求编号重新调用模型。',
+      okText: '确认重试',
+      onOk: async (showErr) => {
+        const reset = await post(`/api/flows/${encodeURIComponent(activeFlowId)}/rollback`, { step, operator: OPERATOR, action: 'retry' });
+        if (reset.detail) { showErr(`重试失败：${errText(reset.detail)}`); return; }
+        const res = await post(`/api/flows/${encodeURIComponent(activeFlowId)}/dispatch`, { step, expert, operator: OPERATOR });
+        if (res.detail) {
+          hideModal();
+          await renderFlows();
+          flowToast(`重试派单失败：${errText(res.detail)}`, true);
+          return;
+        }
+        hideModal();
+        activeFlow = res;
+        await renderFlows();
+        flowToast(`步骤 ${step} 已重试`);
+      },
+    });
+  }));
+  $('tab-body').querySelectorAll('[data-rollback]').forEach((b) => b.addEventListener('click', () => {
+    const step = Number(b.dataset.rollback);
+    const row = (activeFlow?.steps || []).find((x) => x.step === step);
+    if (!row) return;
+    flowConfirm({
+      title: `回退步骤 ${step} · ${expertCnName(row.expert)}`,
+      body: '将清除本步骤及后续步骤的结论，本步骤退回「待派」；已结案流程会自动重新打开。',
+      okText: '确认回退',
+      onOk: async (showErr) => {
+        const res = await post(`/api/flows/${encodeURIComponent(activeFlowId)}/rollback`, { step, operator: OPERATOR, action: 'rollback' });
+        if (res.detail) { showErr(`回退失败：${errText(res.detail)}`); return; }
+        hideModal();
+        activeFlow = res;
+        await renderFlows();
+        flowToast(`已回退到步骤 ${step}`);
+      },
+    });
+  }));
+  $('tab-body').querySelectorAll('[data-skip]').forEach((b) => b.addEventListener('click', () => {
+    const step = Number(b.dataset.skip);
+    flowConfirm({
+      title: `跳过步骤 ${step}`,
+      body: '不调用模型，直接把本步骤标记为「已跳过」并解锁下一步。',
+      okText: '确认跳过',
+      onOk: async (showErr) => {
+        const res = await post(`/api/flows/${encodeURIComponent(activeFlowId)}/skip`, { step, operator: OPERATOR });
+        if (res.detail) { showErr(`跳过失败：${errText(res.detail)}`); return; }
+        hideModal();
+        activeFlow = res;
+        await renderFlows();
+        flowToast(`已跳过步骤 ${step}`);
+      },
+    });
+  }));
+  const reopenBtn = $('tab-body').querySelector('[data-reopen-flow]');
+  if (reopenBtn) reopenBtn.addEventListener('click', async () => {
+    reopenBtn.disabled = true; reopenBtn.textContent = '打开中…';
+    const res = await post(`/api/flows/${encodeURIComponent(activeFlowId)}/reopen`, { operator: OPERATOR });
+    if (res.detail) {
+      flowToast(`重新打开失败：${errText(res.detail)}`, true);
+      reopenBtn.disabled = false; reopenBtn.textContent = '重新打开流程';
+      return;
+    }
+    activeFlow = res;
+    await renderFlows();
+    flowToast('流程已重新打开');
+  });
   const closeBtn = $('tab-body').querySelector('[data-close-flow]');
   if (closeBtn) closeBtn.addEventListener('click', () => {
-    const running = (activeFlow?.steps || []).filter((s) => s.status !== 'done').length;
+    const running = (activeFlow?.steps || []).filter((s) => s.status !== 'done' && s.status !== 'skipped').length;
     showModal('提前结案', `
       <p>这条流程还有 <b>${running}</b> 步没做完。结案后步骤会标记为「已终止」，不能再派单或推进，操作会记入留痕。</p>
       <div class="modal-actions"><button id="cf-cancel" class="btn">取消</button><button id="cf-ok" class="btn danger">确认结案</button></div>
@@ -2052,21 +2168,7 @@ async function openFlowForm() {
   if (!sopsCache) sopsCache = await cachedApi('/api/sops');
   if (!catalogCache) catalogCache = await cachedApi('/api/catalog');
   if (!projectsCache.length) projectsCache = await cachedApi('/api/projects');
-  const projectIds = new Set((projectsCache || []).map((p) => p.id));
-  if (projectId) projectIds.add(projectId);
-  const expertProjects = {};
-  (catalogCache?.experts || []).forEach((e) => {
-    expertProjects[e.id] = new Set((e.used_by || []).filter((x) => projectIds.has(x)));
-  });
-  const ownedByCurrent = (s) => {
-    const owned = new Set();
-    (s.used_by || []).forEach((x) => {
-      if (projectIds.has(x)) owned.add(x);
-      else if (expertProjects[x]) expertProjects[x].forEach((p) => owned.add(p));
-    });
-    return owned.has(projectId);
-  };
-  const sops = (sopsCache || []).filter(ownedByCurrent);
+  const sops = sopsForCurrentProject(sopsCache || []);
   if (!sops.length) {
     showModal('新建流程', `<p class="empty-line">当前项目还没有可用的 SOP。先在「资产库」里为项目添加或归属一份 SOP。</p><div class="modal-actions"><button data-close class="btn">关闭</button></div>`);
     return;
@@ -2108,6 +2210,185 @@ async function openFlowForm() {
     const res = await post('/api/flows', { run_id, project: projectId, sop_id, title, context, operator: OPERATOR });
     if (res.detail) { $('fc-result').innerHTML = `<p class="danger-text">建流程失败：${esc(errText(res.detail))}</p>`; return; }
     activeFlowId = run_id; hideModal(); await renderFlows();
+  });
+}
+
+function sopsForCurrentProject(allSops) {
+  const projectIds = new Set((projectsCache || []).map((p) => p.id));
+  if (projectId) projectIds.add(projectId);
+  const expertProjects = {};
+  (catalogCache?.experts || []).forEach((e) => {
+    expertProjects[e.id] = new Set((e.used_by || []).filter((x) => projectIds.has(x)));
+  });
+  return (allSops || []).filter((s) => {
+    const owned = new Set();
+    (s.used_by || []).forEach((x) => {
+      if (projectIds.has(x)) owned.add(x);
+      else if (expertProjects[x]) expertProjects[x].forEach((p) => owned.add(p));
+    });
+    return owned.has(projectId);
+  });
+}
+
+async function renderAutomations() {
+  const pid = encodeURIComponent(projectId);
+  const [list, sops] = await Promise.all([
+    api(`/api/projects/${pid}/automations`).catch(() => []),
+    cachedApi('/api/sops'),
+  ]);
+  sopsCache = sops || [];
+  const rows = (list || []).map((a) => {
+    const last = a.last_run;
+    const lastText = last
+      ? `${last.status === 'created' ? '已建流程' : '执行失败'} · ${String(last.at || '').replace('T', ' ').slice(0, 16)}${last.run_id ? ` · ${last.run_id}` : ''}`
+      : '尚未运行';
+    const ctxKeys = Object.keys(a.context || {});
+    const sop = (sopsCache || []).find((s) => s.id === a.sop_id);
+    return `<div class="card">
+      <div class="card-head">
+        <h2>${esc(a.name)}</h2>
+        <span class="tag ${a.enabled ? 'done' : 'off'}">${a.enabled ? '启用' : '停用'}</span>
+      </div>
+      <p class="card-sub">SOP：${esc(sop ? sop.name : a.sop_id)} · <code>${esc(a.cron)}</code>（北京时间）</p>
+      <p class="hint">上次：${esc(lastText)}${ctxKeys.length ? ` · 预设 context 键：${esc(ctxKeys.join('、'))}` : ' · 无预设 context'}</p>
+      <div class="flow-actions">
+        <button class="flow-btn" data-auto-toggle="${esc(a.id)}" data-on="${a.enabled ? '0' : '1'}">${a.enabled ? '停用' : '启用'}</button>
+        <button class="flow-btn" data-auto-edit="${esc(a.id)}">编辑</button>
+        <button class="flow-btn primary" data-auto-run="${esc(a.id)}">立即建流程</button>
+        <button class="flow-btn danger-outline" data-auto-del="${esc(a.id)}">删除</button>
+      </div>
+    </div>`;
+  }).join('');
+  $('tab-body').innerHTML = `<div class="card">
+    <div class="card-head"><h2>SOP 自动化</h2><button id="auto-new" class="btn primary">+ 新建自动化</button></div>
+    <p class="card-sub">第一版只作用于 SOP：按 cron 到点自动新建流程，不自动调用模型、不自动推进步骤；生成的流程仍在「流程台」由人派发与推进。规则保存在数据卷，不修改仓库定义。</p>
+  </div>
+  <div class="auto-list">${rows || '<div class="card"><p class="empty-line">还没有自动化任务。点「新建自动化」为一份 SOP 设置定时任务。</p></div>'}</div>`;
+  $('auto-new').addEventListener('click', () => openAutomationForm(null));
+  $('tab-body').querySelectorAll('[data-auto-toggle]').forEach((b) => b.addEventListener('click', async () => {
+    const res = await post(`/api/automations/${encodeURIComponent(b.dataset.autoToggle)}/toggle`, { enabled: b.dataset.on === '1', operator: OPERATOR });
+    if (res.detail) { flowToast(`切换失败：${errText(res.detail)}`, true); return; }
+    await renderAutomations();
+  }));
+  $('tab-body').querySelectorAll('[data-auto-edit]').forEach((b) => b.addEventListener('click', () => {
+    const item = (list || []).find((x) => x.id === b.dataset.autoEdit);
+    if (item) openAutomationForm(item);
+  }));
+  $('tab-body').querySelectorAll('[data-auto-run]').forEach((b) => b.addEventListener('click', async () => {
+    const old = b.textContent;
+    b.disabled = true; b.textContent = '创建中…';
+    const res = await post(`/api/automations/${encodeURIComponent(b.dataset.autoRun)}/run`, { operator: OPERATOR });
+    if (res.detail) { b.disabled = false; b.textContent = old; flowToast(`创建失败：${errText(res.detail)}`, true); return; }
+    if (res.status === 'failed') { b.disabled = false; b.textContent = old; flowToast(`创建失败：${res.message || res.code || '未知原因'}`, true); return; }
+    flowToast(`已创建流程：${res.title || res.run_id}`);
+    await renderAutomations();
+  }));
+  $('tab-body').querySelectorAll('[data-auto-del]').forEach((b) => b.addEventListener('click', () => {
+    const item = (list || []).find((x) => x.id === b.dataset.autoDel);
+    const name = item ? item.name : b.dataset.autoDel;
+    flowConfirm({
+      title: '删除自动化',
+      body: `确认删除自动化「${esc(name)}」？已创建的流程不受影响。`,
+      okText: '确认删除',
+      onOk: async (showErr) => {
+        const res = await send(`/api/automations/${encodeURIComponent(b.dataset.autoDel)}`, 'DELETE', {});
+        if (res.detail) { showErr(`删除失败：${errText(res.detail)}`); return; }
+        hideModal();
+        await renderAutomations();
+        flowToast('自动化已删除');
+      },
+    });
+  }));
+}
+
+function nextMinuteCron() {
+  // 默认给“下一分钟执行 1 次”的表达式：限定月、日、时、分，周为 *（按北京时间 UTC+8）。
+  const d = new Date(Date.now() + 60000 + 8 * 3600 * 1000);
+  return `${d.getUTCMinutes()} ${d.getUTCHours()} ${d.getUTCDate()} ${d.getUTCMonth() + 1} *`;
+}
+
+async function loadAutomationTemplate(sopId) {
+  try {
+    const res = await api(`/api/automations/context-template?project=${encodeURIComponent(projectId)}&sop_id=${encodeURIComponent(sopId)}`);
+    const ctx = res && res.context && typeof res.context === 'object' && !Array.isArray(res.context) ? res.context : {};
+    return { name: (res && res.name) || '', context: ctx };
+  } catch (e) {
+    return { name: '', context: {} };
+  }
+}
+
+async function openAutomationForm(item) {
+  const sops = sopsForCurrentProject(sopsCache || []);
+  if (!sops.length) {
+    showModal('新建自动化', '<p class="empty-line">当前项目还没有可用的 SOP。</p><div class="modal-actions"><button data-close class="btn">关闭</button></div>');
+    return;
+  }
+  const editing = !!item;
+  let templateName = '';
+  let initialContext = item && item.context ? item.context : {};
+  if (!editing) {
+    const tpl = await loadAutomationTemplate(sops[0].id);
+    templateName = tpl.name;
+    if (Object.keys(tpl.context).length) initialContext = tpl.context;
+  }
+  const contextText = initialContext && Object.keys(initialContext).length ? JSON.stringify(initialContext, null, 2) : '';
+  const defaultCron = item ? item.cron : nextMinuteCron();
+  const tplHint = !editing
+    ? (templateName ? `已默认带入数据卷中的 context 模板：${templateName}，可直接修改。` : '该 SOP 暂无默认 context 模板，可留空或自行填写。')
+    : '编辑已有自动化时保留原 context；不会自动覆盖。';
+  const opts = sops.map((s) => `<option value="${esc(s.id)}" ${item && item.sop_id === s.id ? 'selected' : ''}>${esc(s.name || s.id)}</option>`).join('');
+  showModal(editing ? `编辑自动化 · ${item.name}` : '新建自动化', `
+    <label class="field-top">自动化名称<input id="au-name" value="${esc(item ? item.name : '')}" placeholder="例如：每日漫画监控" required></label>
+    <label class="field-top">SOP 菜单<select id="au-sop">${opts}</select></label>
+    <label class="field-top">cron 表达式<input id="au-cron" value="${esc(defaultCron)}" placeholder="0 8 * * 1-5" required></label>
+    <p class="hint">五段：分 时 日 月 周；默认已填入下一分钟执行 1 次的一次性表达式，可改成周期表达式（例如 0 8 * * 1-5 表示工作日 8:00）。按北京时间（UTC+8）执行。</p>
+    <label class="field-top">初始 context（JSON 对象，可留空）<textarea id="au-context" rows="10" placeholder='{"key": "value"}'>${esc(contextText)}</textarea></label>
+    <p class="hint" id="au-tpl-hint">${esc(tplHint)}</p>
+    <p class="hint">context 是运行时数据，随新建的流程保存在数据卷，不会写入 SOP、专家卡或代码仓库；SOP 问题里的 {变量} 可在这里直接提供。</p>
+    <label class="check"><input type="checkbox" id="au-enabled" ${!item || item.enabled ? 'checked' : ''}> 启用这个定时任务</label>
+    <div class="modal-actions"><button id="au-save" class="btn primary">保存</button><button data-close class="btn">取消</button></div>
+    <p id="au-err" class="danger-text" style="margin-top:8px"></p>`);
+  if (!editing) {
+    $('au-sop').addEventListener('change', async (e) => {
+      const tpl = await loadAutomationTemplate(e.target.value);
+      const ctx = tpl.context || {};
+      $('au-context').value = Object.keys(ctx).length ? JSON.stringify(ctx, null, 2) : '';
+      $('au-tpl-hint').textContent = tpl.name ? `已默认带入数据卷中的 context 模板：${tpl.name}，可直接修改。` : '该 SOP 暂无默认 context 模板，可留空或自行填写。';
+    });
+  }
+  $('au-save').addEventListener('click', async () => {
+    const name = $('au-name').value.trim();
+    const cron = $('au-cron').value.trim();
+    if (!name) { $('au-err').textContent = '请填写自动化名称'; return; }
+    if (!cron) { $('au-err').textContent = '请填写 cron 表达式'; return; }
+    let context = {};
+    const rawCtx = $('au-context').value.trim();
+    if (rawCtx) {
+      try {
+        context = JSON.parse(rawCtx);
+      } catch (e) {
+        $('au-err').textContent = 'context 不是合法 JSON';
+        return;
+      }
+      if (!context || typeof context !== 'object' || Array.isArray(context)) {
+        $('au-err').textContent = 'context 必须是 JSON 对象';
+        return;
+      }
+    }
+    const payload = { name, sop_id: $('au-sop').value, cron, context, enabled: $('au-enabled').checked, operator: OPERATOR };
+    const btn = $('au-save');
+    btn.disabled = true; btn.textContent = '保存中…';
+    const res = editing
+      ? await send(`/api/automations/${encodeURIComponent(item.id)}`, 'PATCH', payload)
+      : await post('/api/automations', { project: projectId, ...payload });
+    if (res.detail) {
+      $('au-err').textContent = `保存失败：${errText(res.detail)}`;
+      btn.disabled = false; btn.textContent = '保存';
+      return;
+    }
+    hideModal();
+    await renderAutomations();
+    flowToast(editing ? '自动化已更新' : '自动化已创建');
   });
 }
 
@@ -2942,7 +3223,7 @@ async function init() {
   projectId = projectsCache.find((p) => p.id === preferred)?.id || projectsCache[0].id;
   const rawHash = (location.hash || '').replace('#', '');
   const [hashTab, hashExpert] = rawHash.split('/');
-  if (['overview', 'staff', 'flows', 'assets', 'models', 'gates', 'investigations', 'tasks', 'audit', 'settings'].includes(hashTab)) currentTab = hashTab;
+  if (['overview', 'staff', 'flows', 'assets', 'models', 'gates', 'automation', 'investigations', 'tasks', 'audit', 'settings'].includes(hashTab)) currentTab = hashTab;
   pendingExpert = hashExpert || null;
   renderSwitcher();
   renderProjectMenu();

@@ -153,6 +153,99 @@ def test_close_flow_early(client):
     assert close_events[0]["operator"] == "Owner"
 
 
+def test_retry_uses_new_attempt_and_invalidates_downstream(client, monkeypatch):
+    new_flow(client, "flow-retry")
+    seen = []
+
+    async def capture(payload):
+        seen.append(payload)
+        return fake_finding(payload)
+
+    monkeypatch.setattr(gateway, "_call_expert", capture)
+    client.post("/api/flows/flow-retry/dispatch", json={"step": 1, "expert": "redteam", "operator": "Owner"})
+    client.post("/api/flows/flow-retry/advance", json={"step": 1, "operator": "Owner"})
+    client.post("/api/flows/flow-retry/dispatch", json={"step": 2, "expert": "senior-dev", "operator": "Owner"})
+    client.post("/api/flows/flow-retry/advance", json={"step": 2, "operator": "Owner"})
+    client.post("/api/flows/flow-retry/dispatch", json={"step": 3, "expert": "reviewer", "operator": "Owner"})
+    assert [p["run_id"] for p in seen] == [
+        "flow-retry-s1", "flow-retry-s2", "flow-retry-s3",
+    ]
+
+    # 重试第 2 步：清掉第 2、3 步结论，第 2 步退回待派，后续步骤重新等待。
+    reset = client.post(
+        "/api/flows/flow-retry/rollback",
+        json={"step": 2, "operator": "Owner", "action": "retry"},
+    )
+    assert reset.status_code == 200
+    flow = reset.json()
+    assert flow["status"] == "in_progress"
+    assert flow["current_step"] == 2
+    assert [s["status"] for s in flow["steps"]] == ["done", "ready", "waiting"]
+    assert flow["steps"][1].get("finding") is None
+    assert flow["steps"][2].get("finding") is None
+
+    # 再次派单第 2 步：请求编号带 -a2，避开专家账本对旧请求的缓存。
+    retried = client.post(
+        "/api/flows/flow-retry/dispatch",
+        json={"step": 2, "expert": "senior-dev", "operator": "Owner"},
+    )
+    assert retried.status_code == 200
+    assert seen[-1]["run_id"] == "flow-retry-s2-a2"
+    assert [e["kind"] for e in retried.json()["events"] if e["step"] == 2][-2:] == ["retry", "dispatch"]
+
+
+def test_rollback_reopens_closed_flow(client):
+    new_flow(client, "flow-rollback")
+    client.post("/api/flows/flow-rollback/dispatch", json={"step": 1, "expert": "redteam"})
+    client.post("/api/flows/flow-rollback/close", json={"operator": "Owner"})
+    resp = client.post(
+        "/api/flows/flow-rollback/rollback",
+        json={"step": 1, "operator": "Owner", "action": "rollback"},
+    )
+    assert resp.status_code == 200
+    flow = resp.json()
+    assert flow["status"] == "in_progress"
+    assert flow["current_step"] == 1
+    assert [s["status"] for s in flow["steps"]] == ["ready", "waiting", "waiting"]
+    assert flow["steps"][0].get("finding") is None
+    assert any(e["kind"] == "rollback" and e["label"] == "回退" for e in flow["events"])
+
+    # 非 done/skipped 步骤不能回退
+    again = client.post(
+        "/api/flows/flow-rollback/rollback",
+        json={"step": 1, "operator": "Owner"},
+    )
+    assert again.status_code == 400
+    assert again.json()["detail"]["code"] == "STEP_NOT_DONE"
+
+
+def test_skip_step_and_reopen(client):
+    new_flow(client, "flow-skip")
+    r1 = client.post("/api/flows/flow-skip/skip", json={"step": 1, "operator": "Owner"})
+    assert r1.status_code == 200
+    f1 = r1.json()
+    assert f1["steps"][0]["status"] == "skipped"
+    assert f1["steps"][1]["status"] == "ready"
+    assert f1["current_step"] == 2
+
+    r2 = client.post("/api/flows/flow-skip/skip", json={"step": 2, "operator": "Owner"})
+    assert r2.status_code == 200
+    r3 = client.post("/api/flows/flow-skip/skip", json={"step": 3, "operator": "Owner"})
+    assert r3.status_code == 200
+    f3 = r3.json()
+    assert f3["status"] == "done"
+    assert [s["status"] for s in f3["steps"]] == ["skipped", "skipped", "skipped"]
+    assert any(e["kind"] == "skip" and e["label"] == "跳过" for e in f3["events"])
+
+    # 重新打开后保留跳过状态，可继续操作
+    rp = client.post("/api/flows/flow-skip/reopen", json={"operator": "Owner"})
+    assert rp.status_code == 200
+    reopened = rp.json()
+    assert reopened["status"] == "in_progress"
+    assert [s["status"] for s in reopened["steps"]] == ["skipped", "skipped", "skipped"]
+    assert any(e["kind"] == "reopen" and e["label"] == "重新打开" for e in reopened["events"])
+
+
 def test_dispatch_rejects_no_model_expert(client, tmp_path, monkeypatch):
     """标了「不使用模型」的专家不接派单：前端隐藏之外，后端也要挡。"""
     experts = tmp_path / "experts"
